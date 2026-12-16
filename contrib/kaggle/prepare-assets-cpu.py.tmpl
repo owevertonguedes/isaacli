@@ -8,11 +8,12 @@ from pathlib import Path
 
 
 CUDA_ARCH = "__CUDA_ARCH__"
+LLAMA_BUILD = "__LLAMA_BUILD__"
 SCRATCH = Path(tempfile.gettempdir())
 CUDA_ROOT = SCRATCH / "cuda"
 SOURCE = SCRATCH / "llama.cpp"
-PACKAGE = SCRATCH / f"llama-cuda-sm{CUDA_ARCH}-b10502"
-OUTPUT = Path("/kaggle/working") / f"llama-cuda-sm{CUDA_ARCH}-b10502.tar.gz"
+PACKAGE = SCRATCH / f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}"
+OUTPUT = Path("/kaggle/working") / f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}.tar.gz"
 
 
 def run(command, env=None):
@@ -30,7 +31,7 @@ run([
     f"--toolkitpath={CUDA_ROOT}",
 ])
 run([
-    "git", "clone", "--depth", "1", "--branch", "b10502",
+    "git", "clone", "--depth", "1", "--branch", LLAMA_BUILD,
     "https://github.com/ggml-org/llama.cpp", str(SOURCE),
 ])
 environment = dict(os.environ)

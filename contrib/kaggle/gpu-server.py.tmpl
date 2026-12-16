@@ -15,6 +15,7 @@ MODEL_FILE = "__MODEL_FILE__"
 MODEL_ALIAS = "__MODEL_ALIAS__"
 API_KEY = "__API_KEY__"
 CUDA_ARCH = "__CUDA_ARCH__"
+LLAMA_BUILD = "__LLAMA_BUILD__"
 MACHINE_SHAPE = "__MACHINE_SHAPE__"
 GPU_COUNT = __GPU_COUNT__
 SPLIT_MODE = "__SPLIT_MODE__"
@@ -84,7 +85,7 @@ def input_file(name):
     return matches[0]
 
 
-runtime_root = Path(SCRATCH) / f"llama-cuda-sm{CUDA_ARCH}-b10502"
+runtime_root = Path(SCRATCH) / f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}"
 
 
 def optional_input(name):
@@ -145,7 +146,7 @@ def report_vram(moment):
     print(f"[vram] {moment}: {' '.join(readings)}", flush=True)
 
 
-archive = optional_input(f"llama-cuda-sm{CUDA_ARCH}-b10502.tar.gz")
+archive = optional_input(f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}.tar.gz")
 mounted_server = optional_input("llama-server")
 if archive:
     stage("extracting the prepared runtime archive")
@@ -156,7 +157,7 @@ elif mounted_server:
 else:
     stage("no prepared runtime attached, building llama.cpp from source")
     source_dir = Path(SCRATCH) / "llama.cpp"
-    run(["git", "clone", "--depth", "1", "--branch", "b10502",
+    run(["git", "clone", "--depth", "1", "--branch", LLAMA_BUILD,
          "https://github.com/ggml-org/llama.cpp", str(source_dir)])
     cuda_driver_candidates = [
         "/usr/local/nvidia/lib64/libcuda.so.1",

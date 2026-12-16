@@ -105,8 +105,15 @@ ACCELERATORS = {
     },
 }
 ACCELERATOR_PREFERENCE = ("NvidiaTeslaP100", "NvidiaTeslaT4")
+# The llama.cpp release every kernel runs, built for the card by the
+# preparation kernel and named into its dataset, so a new build is a new
+# dataset and never overwrites the one a running kernel mounted. b10502 served
+# from 2026-08-19 until Inkling 2 arrived: b13171 (2026-12-11) is the first
+# build kept here that loads `inkling2_loop` and carries #33726, the CUDA
+# fusion of its relative-position bias.
+LLAMA_CPP_BUILD = "b13171"
 BINARY_DATASET_SLUGS = {
-    "75": "isaacli-llama-cuda-sm75-b10502",
+    "75": f"isaacli-llama-cuda-sm75-{LLAMA_CPP_BUILD}",
 }
 MODEL_DATASET_SLUGS = {
     "qwen38-27b": "isaacli-qwen38-27b-ud-q4-k-m",
@@ -1153,7 +1160,7 @@ def _preparation_slug(asset_slug):
 def _asset_refs(username, model):
     binary_slug = BINARY_DATASET_SLUGS.get(
         model.get("cuda_arch"),
-        f"isaacli-llama-cuda-sm{model.get('cuda_arch', 'unknown')}-b10502",
+        f"isaacli-llama-cuda-sm{model.get('cuda_arch', 'unknown')}-{LLAMA_CPP_BUILD}",
     )
     model_slug = MODEL_DATASET_SLUGS.get(
         model.get("alias"), _model_dataset_slug(model["alias"]))
@@ -1237,6 +1244,7 @@ KERNEL_VALUE_PATTERNS = {
     "__MODEL_ALIAS__": re.compile(r"[A-Za-z0-9_.-]+"),
     "__API_KEY__": re.compile(r"[A-Za-z0-9_-]+"),
     "__CUDA_ARCH__": re.compile(r"[0-9]+"),
+    "__LLAMA_BUILD__": re.compile(r"b[0-9]+"),
     "__MACHINE_SHAPE__": re.compile(r"[A-Za-z0-9]+"),
     "__GPU_COUNT__": re.compile(r"[0-9]+"),
     "__SPLIT_MODE__": re.compile(r"[a-z]+"),
@@ -1516,6 +1524,7 @@ def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
         "__MODEL_ALIAS__": model["alias"],
         "__API_KEY__": api_key,
         "__CUDA_ARCH__": model.get("cuda_arch", ""),
+        "__LLAMA_BUILD__": LLAMA_CPP_BUILD,
         "__MACHINE_SHAPE__": model.get("machine_shape", ""),
         "__GPU_COUNT__": str(model.get("gpu_count", 0)),
         "__SPLIT_MODE__": "layer" if _needs_every_gpu(model) else "none",
@@ -1562,7 +1571,7 @@ def _render_preparation_kernel(folder, slug, cuda_arch, model=None,
     template_name = "prepare-weight-cpu.py.tmpl" if model else "prepare-assets-cpu.py.tmpl"
     template = (TEMPLATE_DIR / template_name).read_text(
         encoding="utf-8")
-    values = {"__CUDA_ARCH__": cuda_arch}
+    values = {"__CUDA_ARCH__": cuda_arch, "__LLAMA_BUILD__": LLAMA_CPP_BUILD}
     if model:
         values.update({
             "__MODEL_REPO__": model["repo"],

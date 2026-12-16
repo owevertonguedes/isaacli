@@ -34,6 +34,7 @@ os.environ["KAGGLE_USERNAME"] = "ambient-account"
 os.environ["KAGGLE_KEY"] = "ambient-key"
 
 import cli_kaggle
+BUILD = cli_kaggle.LLAMA_CPP_BUILD
 import cli
 import cli_i18n
 import config
@@ -494,16 +495,26 @@ templates = {
     path.name: path.read_text(encoding="utf-8")
     for path in (HERE.parent / "contrib" / "kaggle").glob("*.tmpl")
 }
-build_tags = {
-    name: set(re.findall(r"b(\d{5,})", source))
-    for name, source in templates.items() if "b10502" in source
+# The build is one constant now, rendered into each template. What drifts is a
+# build written into code as a literal, so a quoted tag anywhere but the
+# constant fails, and so does a template that builds a runtime without the
+# marker. Comments may still name the build a measurement was taken on.
+build_literals = {
+    name: set(re.findall(r"[\"']b(\d{5,})", source))
+    for name, source in templates.items()
 }
-build_tags["cli_kaggle"] = set(re.findall(
-    r"b(\d{5,})", inspect.getsource(cli_kaggle)))
-check(len(build_tags) >= 3
-      and len(set.union(*build_tags.values())) == 1
-      and all(len(tags) == 1 for tags in build_tags.values()),
-      f"every place that names the llama.cpp build names the same one ({build_tags})")
+build_literals["cli_kaggle"] = set(re.findall(
+    r"[\"']b(\d{5,})", inspect.getsource(cli_kaggle)))
+runtime_templates = [name for name, source in templates.items()
+                     if "llama-cuda-sm" in source]
+check(build_literals["cli_kaggle"] == {BUILD[1:]}
+      and not any(tags for name, tags in build_literals.items()
+                  if name != "cli_kaggle")
+      and len(runtime_templates) >= 2
+      and all('LLAMA_BUILD = "__LLAMA_BUILD__"' in templates[name]
+              for name in runtime_templates)
+      and f'LLAMA_BUILD = "{BUILD}"' in p100_source,
+      f"the llama.cpp build is named once and rendered everywhere ({build_literals})")
 
 p100_models = cli_kaggle.models_for_accelerator("NvidiaTeslaP100")
 t4_models = cli_kaggle.models_for_accelerator("NvidiaTeslaT4")
@@ -1182,7 +1193,7 @@ runtime_pages = []
 
 def extracted_runtime_run(command, **_kwargs):
     runtime_pages.append(list(command))
-    root = "llama-cuda-sm75-b10502"
+    root = f"llama-cuda-sm75-{BUILD}"
     if "--page-token" not in command:
         return SimpleNamespace(
             returncode=0,
@@ -1198,7 +1209,7 @@ def extracted_runtime_run(command, **_kwargs):
 
 
 cli_kaggle._verify_asset_dataset(
-    "/fake/kaggle", "owner/isaacli-llama-cuda-sm75-b10502", "binary", {},
+    "/fake/kaggle", f"owner/isaacli-llama-cuda-sm75-{BUILD}", "binary", {},
     extracted_runtime_run, {})
 
 # The wait that precedes that verification asked for the archive by name, and
@@ -1206,7 +1217,7 @@ cli_kaggle._verify_asset_dataset(
 # was reported as a failure. Measured on 2026-09-06 against a real prepared
 # runtime: the tree was complete and the archive was absent. Both directions are
 # proved here, because a wait that accepts anything is the same defect inverted.
-runtime_root = "llama-cuda-sm75-b10502"
+runtime_root = f"llama-cuda-sm75-{BUILD}"
 complete_tree = ("name,size\n"
                  f"{runtime_root}/bin/llama-server,17896\n"
                  f"{runtime_root}/bin/libggml-cuda.so,61158240\n"
@@ -1228,7 +1239,7 @@ try:
     cli_kaggle.time.sleep = lambda seconds: tree_clock.__setitem__(
         0, tree_clock[0] + seconds)
     opened = cli_kaggle._wait_for_dataset(
-        "/fake/kaggle", "owner/isaacli-llama-cuda-sm75-b10502",
+        "/fake/kaggle", f"owner/isaacli-llama-cuda-sm75-{BUILD}",
         f"{runtime_root}.tar.gz", 161292699,
         lambda *_a, **_k: SimpleNamespace(
             returncode=0, stdout=complete_tree, stderr=""),
@@ -1236,7 +1247,7 @@ try:
     incomplete = ""
     try:
         cli_kaggle._wait_for_dataset(
-            "/fake/kaggle", "owner/isaacli-llama-cuda-sm75-b10502",
+            "/fake/kaggle", f"owner/isaacli-llama-cuda-sm75-{BUILD}",
             f"{runtime_root}.tar.gz", 161292699,
             lambda *_a, **_k: SimpleNamespace(
                 returncode=0, stdout=partial_tree, stderr=""),
@@ -1296,7 +1307,7 @@ except RuntimeError as error:
 finally:
     cli_kaggle.time.monotonic = prepare_monotonic
     cli_kaggle.time.sleep = prepare_sleep
-check(prepared.get("binary") == "owner/isaacli-llama-cuda-sm75-b10502"
+check(prepared.get("binary") == f"owner/isaacli-llama-cuda-sm75-{BUILD}"
       and not prepare_error,
       f"preparing a runtime succeeds when Kaggle lists only the opened tree: {prepare_error[:70]}")
 check(len(runtime_pages) == 2
@@ -1357,7 +1368,7 @@ finally:
 # with the sentence deleted.
 orphan_sentence = cli_i18n.t(
     "cli.kaggle.prepare.published_anyway",
-    ref="owner/isaacli-llama-cuda-sm75-b10502")
+    ref=f"owner/isaacli-llama-cuda-sm75-{BUILD}")
 check(bool(orphan_error)
       and orphan_sentence.split(".")[0] in orphan_screen.getvalue()
       and orphan_clock[0] < cli_kaggle.DATASET_READY_TIMEOUT_SECONDS,
