@@ -179,6 +179,38 @@ def ram_available_mb():
     return 0
 
 
+_RAM_PROBE_BYTES = 64 * 1024 * 1024
+_ram_bandwidth = []
+
+
+def ram_bandwidth_gbs():
+    """This machine's RAM copy rate in GB/s, measured once per process.
+
+    No table can say what a laptop's memory does, and the experts of a model
+    kept in RAM are read at that speed, so it is measured: the best of four
+    64 MiB copies. A copy reads and writes every byte, so counting only the
+    bytes copied puts the figure below what a read-only decode sees, which is
+    the side an estimate should err on. On this project's GTX 1650 laptop it
+    read 12.8 to 14.3 GB/s in three runs on 2026-12-16.
+    """
+    if not _ram_bandwidth:
+        import time
+        try:
+            source = bytearray(_RAM_PROBE_BYTES)
+            target = bytearray(_RAM_PROBE_BYTES)
+            best = None
+            for _ in range(4):
+                started = time.perf_counter()
+                target[:] = source
+                elapsed = time.perf_counter() - started
+                best = elapsed if best is None else min(best, elapsed)
+            _ram_bandwidth.append(_RAM_PROBE_BYTES / best / 1e9 if best else None)
+        except MemoryError:
+            debug.note("hardware.ram_bandwidth_gbs", "no room for the probe")
+            _ram_bandwidth.append(None)
+    return _ram_bandwidth[0]
+
+
 def cpu_cores():
     return os.cpu_count() or 0
 

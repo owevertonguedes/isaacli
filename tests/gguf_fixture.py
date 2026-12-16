@@ -56,3 +56,45 @@ def dense_keys(architecture="llama", layers=28, kv_heads=8, heads=32,
     if template:
         keys["tokenizer.chat_template"] = (STRING, _string("{{ messages }}"))
     return keys
+
+
+BOOL, FLOAT32 = 7, 6
+
+
+def tensor_directory(tensors):
+    """The tensor directory that follows the keys: (name, offset) pairs.
+
+    Sizes are not written anywhere in a GGUF; the reader takes each tensor's
+    size from the next tensor's offset, and the last one's from the file size.
+    """
+    out = bytearray()
+    for name, offset in tensors:
+        out += _string(name) + struct.pack("<I", 1) + struct.pack("<Q", 1)
+        out += struct.pack("<I", 0) + struct.pack("<Q", offset)
+    return bytes(out)
+
+
+def looped_moe_keys(architecture="inkling2_loop", blocks=24, start=6, end=18,
+                    passes=3, window=1024):
+    """The keys unsloth/Inkling-2-Mini-GGUF declares, read on 2026-12-16.
+
+    24 blocks, a core of 6 to 18 run three times, 8 KV heads of 128, a
+    1024-token window on every layer but each sixth, and 8 of 128 experts.
+    """
+    keys = dense_keys(architecture=architecture, layers=blocks, kv_heads=8,
+                      heads=24, embedding=2304, context=1048576)
+    pattern = [(index + 1) % 6 != 0 for index in range(blocks)]
+    keys.update({
+        f"{architecture}.attention.key_length": (UINT32, struct.pack("<I", 128)),
+        f"{architecture}.expert_count": (UINT32, struct.pack("<I", 128)),
+        f"{architecture}.expert_used_count": (UINT32, struct.pack("<I", 8)),
+        f"{architecture}.loop.count": (UINT32, struct.pack("<I", passes)),
+        f"{architecture}.loop.start": (UINT32, struct.pack("<I", start)),
+        f"{architecture}.loop.end": (UINT32, struct.pack("<I", end)),
+        f"{architecture}.attention.sliding_window": (UINT32, struct.pack("<I", window)),
+        f"{architecture}.attention.sliding_window_pattern": (
+            ARRAY, struct.pack("<I", BOOL) + struct.pack("<Q", blocks)
+            + bytes(int(item) for item in pattern)),
+        f"{architecture}.shortconv.l_cache": (UINT32, struct.pack("<I", 4)),
+    })
+    return keys

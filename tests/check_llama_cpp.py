@@ -974,6 +974,41 @@ saved = lambda data: next(iter(data["profiles"].values()))["autostart"]["cmd"]
 check("-ngl" not in saved(partial_profile) and "-ngl" in saved(full_profile),
       "the saved command drops -ngl for a partial offload and keeps it otherwise")
 
+# Whether a build loads an architecture, asked before a download rather than
+# answered by a server that dies loading it.
+check(llama_cpp.build_number("b12611") == 12611
+      and llama_cpp.build_number("version: 0.4.0-dev (build 10955, commit 2f5)") == 10955
+      and llama_cpp.build_number("0.4.0-dev") is None
+      and llama_cpp.build_number("build 10955") == 10955
+      and llama_cpp.build_number(None) is None,
+      "a build number is read from a tag or a --version line")
+check(llama_cpp.loads_architecture("inkling2_loop", 12610) is False
+      and llama_cpp.loads_architecture("inkling2_loop", 12611) is True
+      and llama_cpp.loads_architecture("llama", 100) is None
+      and llama_cpp.loads_architecture("inkling2_loop", None) is None,
+      "an architecture newer than the build is refused, an unknown one is not judged")
+version_dir = Path(tempfile.mkdtemp())
+version_server = version_dir / "llama-server"
+version_server.write_text("#!/bin/sh\n")
+version_server.chmod(0o755)
+asked = []
+original_find = llama_cpp.find_server
+try:
+    llama_cpp.find_server = lambda *_a, **_k: (version_server, "user")
+    seen_build = llama_cpp.local_build(
+        record_path=version_dir / "absent.json",
+        run_fn=lambda command, **_k: asked.append(command) or type("R", (), {
+            "stdout": "", "stderr": "version: 0.4.0-dev (build 13171, commit abc)\n"})())
+    broken_build = llama_cpp.local_build(
+        record_path=version_dir / "absent.json",
+        run_fn=lambda *_a, **_k: (_ for _ in ()).throw(OSError("exec format error")))
+finally:
+    llama_cpp.find_server = original_find
+check(seen_build == 13171 and asked and asked[-1][-1] == "--version",
+      f"the build of a user's own server comes from --version ({seen_build})")
+check(broken_build is None,
+      "a server that cannot run answers no build, not an exception")
+
 print()
 if failures:
     print(f"{len(failures)} FAILURE(S):")

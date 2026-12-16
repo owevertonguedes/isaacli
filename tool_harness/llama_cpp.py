@@ -95,6 +95,54 @@ class InstallError(RuntimeError):
     """Something in the install could not be done, with the reason attached."""
 
 
+# The first build of llama.cpp that loads an architecture, for the ones that
+# arrived after a build this program has handed out. An architecture missing
+# here is not known to be a problem, so it is not reported as one.
+#
+# inkling2_loop: #32694 added it on 2026-11-20, and the mainline files of
+# unsloth/Inkling-2-Mini-GGUF need #32704 as well, "any mainline build from
+# b12611 on" (their Mainline_Support/README.md); older builds load the file and
+# answer with perplexity about 130 instead of 7.65.
+ARCHITECTURE_FIRST_BUILD = {
+    "inkling2_loop": 12611,
+}
+
+
+def loads_architecture(architecture, build):
+    """True, False, or None when nothing is known either way."""
+    first = ARCHITECTURE_FIRST_BUILD.get(architecture or "")
+    if first is None or build is None:
+        return None
+    return build >= first
+
+
+def build_number(value):
+    """12611 out of "b12611", "build 12611" or 12611; None otherwise."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    match = re.search(r"(?:^b|build )(\d+)", str(value or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def local_build(record_path=None, run_fn=subprocess.run):
+    """The build number of the llama-server this machine would run, or None."""
+    ours = installed(record_path)
+    if ours and build_number(ours.get("build")):
+        return build_number(ours.get("build"))
+    executable, _owner = find_server(record_path)
+    if not executable:
+        return None
+    try:
+        result = run_fn([str(executable), "--version"], capture_output=True,
+                        text=True, timeout=20, env=_environment(Path(executable).parent))
+    except (OSError, subprocess.SubprocessError) as error:
+        debug.note("llama_cpp.local_build", str(error))
+        return None
+    # "version: 0.4.0-dev (build 10955, commit 2f539596c)", on stderr.
+    match = re.search(r"build \d+", (result.stdout or "") + (result.stderr or ""))
+    return build_number(match.group(0)) if match else None
+
+
 def install_record(path=None):
     return Path(path) if path else config.config_path().with_name(
         "llamacpp-install.json")

@@ -1776,11 +1776,23 @@ def _wait_for_dataset(executable, ref, expected_name, expected_size,
                          count=len(last_files) if last_files else 0))
 
 
+def dataset_file_name(file_name):
+    """What a weight is called inside its dataset, as the kernels save it.
+
+    A mainline twin is `Mainline_Support/<name>.gguf_file` on Hugging Face and
+    `<name>.gguf` once a kernel has saved it (MODEL_NAME in both templates).
+    Looking for the Hugging Face path in the dataset waits until the timeout
+    for a file that is there under its other name.
+    """
+    name = str(file_name).rsplit("/", 1)[-1]
+    return name[:-len("_file")] if name.endswith(".gguf_file") else name
+
+
 def _verify_asset_dataset(executable, ref, kind, model,
                           run_fn=subprocess.run, env=None):
     files = _dataset_files(executable, ref, run_fn, env)
     if kind == "model":
-        actual = files.get(model["file"])
+        actual = files.get(dataset_file_name(model["file"]))
         if actual != model["model_bytes"]:
             raise RuntimeError(t(
                 "cli.kaggle.dataset.divergent", ref=ref,
@@ -1887,13 +1899,13 @@ def _prepare_assets(executable, username, model, available, input_fn,
                             limit=round(PREPARATION_TIMEOUT_SECONDS / 3600, 1)))
                     _wait_for_kernel(executable, slug, run_fn, env)
                     _wait_for_dataset(
-                        executable, expected["model"], model["file"],
+                        executable, expected["model"], dataset_file_name(model["file"]),
                         model["model_bytes"], run_fn, env)
                     available["model"] = expected["model"]
                     return available
                 if prior_state == "COMPLETE":
                     _wait_for_dataset(
-                        executable, expected["model"], model["file"],
+                        executable, expected["model"], dataset_file_name(model["file"]),
                         model["model_bytes"], run_fn, env)
                     available["model"] = expected["model"]
                     return available
@@ -1907,7 +1919,7 @@ def _prepare_assets(executable, username, model, available, input_fn,
                     raise RuntimeError(t("cli.kaggle.push.failed"))
                 _wait_for_kernel(executable, slug, run_fn, env)
                 _wait_for_dataset(
-                    executable, expected["model"], model["file"],
+                    executable, expected["model"], dataset_file_name(model["file"]),
                     model["model_bytes"], run_fn, env)
                 say(t("cli.kaggle.prepare.created", ref=expected["model"]))
             available["model"] = expected["model"]

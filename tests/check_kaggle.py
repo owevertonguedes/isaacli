@@ -429,10 +429,10 @@ check(t("model.table.size") not in kaggle_table["header"]
       "the model screen does not show numbers that belong to a quantization")
 for model, cell in zip(cli_kaggle.prepared_models(), kaggle_cells):
     accelerator = cli_kaggle.ACCELERATORS[model["machine_shape"]]
+    # bytes_per_token also bills a looped model's repeated passes, which
+    # bytes_read_per_token alone left out for Inkling-2-Mini.
     expected = hardware.estimate_tokens_per_second(
-        hardware.bytes_read_per_token(
-            model["model_bytes"], model.get("active_ratio", 1.0)),
-        accelerator["bandwidth_gbs"])
+        model_discovery.bytes_per_token(model), accelerator["bandwidth_gbs"])
     check(cell["tps"] == f"{expected:.0f}",
           f"{cell['name']} states the throughput of the {accelerator['column']} "
           f"it will run on, not of the card under this desk ({cell['tps']})")
@@ -515,6 +515,51 @@ check(build_literals["cli_kaggle"] == {BUILD[1:]}
               for name in runtime_templates)
       and f'LLAMA_BUILD = "{BUILD}"' in p100_source,
       f"the llama.cpp build is named once and rendered everywhere ({build_literals})")
+
+# A mainline twin lives under a folder and ends in `.gguf_file`. The kernel
+# downloads it by its Hugging Face path and must save and look for it as a
+# plain `.gguf`, both in the GPU kernel and in the one that prepares the
+# weight; the rendered lines are run to prove it.
+twin_model = dict(p100_model, file="Mainline_Support/Twin-UD-Q4_K_M.gguf_file",
+                  model_bytes=5, file_url=cli_kaggle.MODEL_FILE_URL_PREFIX
+                  + "x/y/resolve/main/Mainline_Support/Twin-UD-Q4_K_M.gguf_file")
+twin_names = {}
+for label, render in (
+        ("gpu", lambda folder: cli_kaggle._render_kernel(
+            folder, "account/twin", twin_model, "key", False, [])),
+        ("weight", lambda folder: cli_kaggle._render_preparation_kernel(
+            folder, "account/twin-weight", "75", twin_model, "account/twin-data"))):
+    twin_dir = root / f"twin-{label}"
+    twin_dir.mkdir()
+    render(twin_dir)
+    rendered = next(path for path in twin_dir.iterdir()
+                    if path.suffix == ".py").read_text(encoding="utf-8")
+    namespace = {}
+    try:
+        block = rendered[rendered.index("MODEL_FILE = "):]
+        block = block[:block.index("\n", block.index('MODEL_NAME[:-len("_file")]')) + 1]
+        exec(compile("\n".join(line for line in block.splitlines()
+                               if line.startswith(("MODEL_", "if ", "    MODEL_NAME"))),
+                     f"<{label} kernel>", "exec"), namespace)
+    except Exception as error:  # reported, not raised
+        namespace = {"MODEL_NAME": f"{type(error).__name__}: {error}"}
+    twin_names[label] = namespace.get("MODEL_NAME")
+    twin_names[label + "_uses"] = ("Path(SCRATCH) / MODEL_NAME" in rendered
+                                   or "folder / MODEL_NAME" in rendered)
+check(twin_names.get("gpu") == twin_names.get("weight") == "Twin-UD-Q4_K_M.gguf"
+      and twin_names.get("gpu_uses") and twin_names.get("weight_uses"),
+      f"a `.gguf_file` twin is saved and looked for as a plain `.gguf` ({twin_names})")
+twin_listing = lambda *_a, **_k: SimpleNamespace(
+    returncode=0, stdout="name,size\nTwin-UD-Q4_K_M.gguf,5\n", stderr="")
+twin_verified = None
+try:
+    cli_kaggle._verify_asset_dataset(
+        "/fake/kaggle", "owner/isaacli-model-twin", "model", twin_model,
+        twin_listing, {})
+except RuntimeError as error:
+    twin_verified = str(error)
+check(twin_verified is None,
+      f"a prepared twin is found in its dataset under the name the kernel saved ({twin_verified})")
 
 p100_models = cli_kaggle.models_for_accelerator("NvidiaTeslaP100")
 t4_models = cli_kaggle.models_for_accelerator("NvidiaTeslaT4")
@@ -599,7 +644,7 @@ check('CUDA_ARCH = "75"' in gpu_source and 'MACHINE_SHAPE = "NvidiaTeslaT4"' in 
       "the rendered CUDA architecture matches each requested machine shape")
 check('"git", "clone"' in gpu_source and '"curl"' in gpu_source
       and "huggingface.co" in gpu_source
-      and "optional_input(MODEL_FILE)" in gpu_source
+      and "optional_input(MODEL_NAME)" in gpu_source
       and 'optional_input("llama-server")' in gpu_source,
       "the rendered GPU kernel retains the announced self-contained path")
 check("/v1/models" in gpu_source

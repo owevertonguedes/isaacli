@@ -419,7 +419,13 @@ def download_weight(model, home_dir=None, target_dir=None, progress=None,
     declared = model.get("model_bytes") or 0
     folder = Path(target_dir) if target_dir else downloaded_dir(home_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    final = folder / Path(model.get("file") or "model.gguf").name
+    name = Path(model.get("file") or "model.gguf").name
+    # A mainline twin is published as `.gguf_file` (see MAINLINE_DIR in
+    # model_discovery.py); saved under that name, the list of local weights,
+    # which looks for `.gguf`, would never see it.
+    if name.endswith(".gguf_file"):
+        name = name[:-len("_file")]
+    final = folder / name
     if final.exists():
         return final
     partial = final.with_name(final.name + ".partial")

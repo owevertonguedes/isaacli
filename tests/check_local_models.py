@@ -364,6 +364,34 @@ check(installation.local_models.linked_dir(home_dir=purge_home)
       != installation.local_models.downloaded_dir(home_dir=purge_home),
       "links and downloads live in separate directories, so one purge cannot take both")
 
+# A mainline twin is published as `.gguf_file`. Saved under that name, the list
+# of local weights, which looks for `.gguf`, never shows the model it just
+# downloaded.
+class _Body:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, _size=-1):
+        data, self.data = self.data, b""
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+twin_dir = Path(tempfile.mkdtemp())
+twin_path = local_models.download_weight(
+    {"file": "Mainline_Support/Model-UD-Q4_K_M.gguf_file",
+     "file_url": "https://huggingface.co/x/y/resolve/main/Mainline_Support/Model-UD-Q4_K_M.gguf_file",
+     "model_bytes": 4},
+    target_dir=twin_dir, urlopen_fn=lambda *_a, **_k: _Body(b"GGUF"))
+check(twin_path.name == "Model-UD-Q4_K_M.gguf" and twin_path.parent == twin_dir
+      and twin_path.read_bytes() == b"GGUF",
+      f"a `.gguf_file` twin is saved as `.gguf`, without its folder ({twin_path.name})")
+
 print()
 if failures:
     print(f"{len(failures)} FAILURE(S):")

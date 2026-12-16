@@ -13,6 +13,12 @@ from pathlib import Path
 MODEL_REPO = "__MODEL_REPO__"
 MODEL_FILE = "__MODEL_FILE__"
 MODEL_ALIAS = "__MODEL_ALIAS__"
+# What the weight is saved as: a file under a folder on Hugging Face lands
+# here without the folder, and a mainline twin published as `.gguf_file` is a
+# `.gguf` again once it is here.
+MODEL_NAME = MODEL_FILE.rsplit("/", 1)[-1]
+if MODEL_NAME.endswith(".gguf_file"):
+    MODEL_NAME = MODEL_NAME[:-len("_file")]
 API_KEY = "__API_KEY__"
 CUDA_ARCH = "__CUDA_ARCH__"
 LLAMA_BUILD = "__LLAMA_BUILD__"
@@ -178,14 +184,14 @@ else:
 
 server_binary = runtime_root / "bin" / "llama-server"
 server_binary.chmod(0o755)
-model_path = optional_input(MODEL_FILE)
+model_path = optional_input(MODEL_NAME)
 if model_path is None:
     # This branch is the expensive one and it is chosen silently by a name that
     # did not match. Say so, because downloading the weight inside the kernel
     # has been measured as low as 5.7 MB/s and can cost more quota than the
     # whole session that follows it.
     stage(f"{MODEL_FILE} is not attached, downloading it from {MODEL_REPO}")
-    model_path = Path(SCRATCH) / MODEL_FILE
+    model_path = Path(SCRATCH) / MODEL_NAME
     run(["curl", "-fL", "-o", str(model_path),
          f"https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}"])
 else:

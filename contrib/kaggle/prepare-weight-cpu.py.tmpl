@@ -14,10 +14,16 @@ MODEL_URL = "__MODEL_URL__"
 MODEL_BYTES = int("__MODEL_BYTES__")
 MODEL_SHA256 = "__MODEL_SHA256__"
 DATASET_REF = "__DATASET_REF__"
+# What the weight is saved as: a file under a folder on Hugging Face lands
+# here without the folder, and a mainline twin published as `.gguf_file` is a
+# `.gguf` again once it is here.
+MODEL_NAME = MODEL_FILE.rsplit("/", 1)[-1]
+if MODEL_NAME.endswith(".gguf_file"):
+    MODEL_NAME = MODEL_NAME[:-len("_file")]
 
 with tempfile.TemporaryDirectory(prefix="isaacli-weight-") as temporary:
     folder = Path(temporary)
-    target = folder / MODEL_FILE
+    target = folder / MODEL_NAME
     subprocess.run(["curl", "-fL", "-o", str(target), MODEL_URL], check=True)
     actual_size = target.stat().st_size
     if actual_size != MODEL_BYTES:

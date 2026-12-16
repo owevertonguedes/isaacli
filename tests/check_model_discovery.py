@@ -837,6 +837,10 @@ def bare_urlopen(request, timeout=None):
                              "head_dim": 256, "full_attention_interval": 4})
     if request.get_method() == "HEAD":
         return FakeResponse(length=20 * GB)
+    if url.endswith(".gguf"):
+        # The header fallback reads the weight's first bytes; this fixture has
+        # none to give, so the error that sent it there is the one reported.
+        raise urllib.error.HTTPError(url, 403, "No ranged read here", {}, None)
     raise AssertionError(f"unexpected fake URL {url}")
 
 
@@ -1296,6 +1300,197 @@ bare = [f"{path.name}:{number}" for path in sources if path.name != "cli_i18n.py
 check(not bare,
       "no module builds a language-less translator behind the session's back"
       + (f" (found {', '.join(bare)})" if bare else ""))
+
+# ------------------------------------------- what is new, and where it runs
+#
+# Inkling-2-Mini on 2026-12-16: discovery returned no model and three errors.
+# One repository published no Q4_K_M at all, one put its weights for mainline
+# llama.cpp under Mainline_Support/ as `.gguf_file`, and its config.json named
+# its experts `n_routed_experts` and looped its middle layers.
+import gguf_fixture
+import llama_cpp
+
+INKLING_FILES = [
+    "Inkling-2-Mini-UD-IQ3_XXS.gguf", "Inkling-2-Mini-UD-Q3_K_XL.gguf",
+    "Inkling-2-Mini-UD-IQ4_XS.gguf", "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+    "mmproj-BF16.gguf", "dspark-Inkling-2-Mini-Q8_0.gguf",
+]
+check(model_discovery._select_gguf(INKLING_FILES) == "Inkling-2-Mini-UD-IQ4_XS.gguf",
+      "a repository with no Q4_K_M starts from its four-bit weight, not an error "
+      "and not the projector or the drafter")
+only_ud = ["mmproj-BF16.gguf", "Inkling-2-Mini-UD-Q4_K_M.gguf",
+           "dspark-Inkling-2-Mini-Q8_0.gguf"]
+check(model_discovery._select_gguf(only_ud) == "Inkling-2-Mini-UD-Q4_K_M.gguf",
+      "a repository with only UD-Q4_K_M resolves to it")
+three_bit = model_discovery._select_gguf([
+    "Inkling-2-Mini-GSQ-RCO-IQ2_S.gguf", "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf", "mmproj-Inkling-2-Mini-BF16.gguf"])
+check(model_discovery.quantization_bits(three_bit) == 3,
+      f"with nothing at four bits the nearest precision stands in ({three_bit})")
+nothing = None
+try:
+    model_discovery._select_gguf(["notes.gguf", "calibration.gguf"])
+except model_discovery.DiscoveryError as error:
+    nothing = str(error)
+check(bool(nothing), "a repository whose files carry no precision still asks for a file")
+
+twins = model_discovery._gguf_files({"siblings": [
+    {"rfilename": "Inkling-2-Mini-UD-Q4_K_M.gguf"},
+    {"rfilename": "Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file"},
+    {"rfilename": "Inkling-2-Mini-UD-Q8_K_XL.gguf"},
+    {"rfilename": "Old_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf_file"},
+]})
+check(twins == ["Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file",
+                "Inkling-2-Mini-UD-Q8_K_XL.gguf"],
+      f"a root file with a mainline twin is replaced by the twin, and only then ({twins})")
+check(model_discovery.quantization_label(twins[0]) == "UD-Q4_K_M"
+      and model_discovery._weight_stem(twins[0]) == "inkling-2-mini"
+      and model_discovery._weight_stem(twins[1]) == "inkling-2-mini",
+      "a mainline twin keeps its precision and its model name")
+
+# config.json in a format this reader does not know hands the geometry to the
+# weight's own header, read with one ranged request.
+LOOP_TENSORS = [("token_embd.weight", 0), ("blk.0.ffn_up_exps.weight", 100),
+                ("blk.0.attn_q.weight", 1000)]
+loop_dir = Path(tempfile.mkdtemp())
+loop_header = gguf_fixture.write_gguf(
+    loop_dir / "loop.gguf", gguf_fixture.looped_moe_keys(), tensor_count=3,
+    body=gguf_fixture.tensor_directory(LOOP_TENSORS)).read_bytes()
+loop_file_size = -(-len(loop_header) // 32) * 32 + 1100
+
+
+class RangeResponse:
+    def __init__(self, body, size):
+        self.body = body
+        self.headers = {"Content-Range": f"bytes 0-{len(body) - 1}/{size}"}
+
+    def read(self, limit=-1):
+        return self.body[:limit] if limit and limit > 0 else self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+LOOP_CONFIG = {"text_config": {
+    "num_hidden_layers": 24, "num_key_value_heads": 8, "head_dim": 128,
+    "n_routed_experts": 128, "num_experts_per_tok": 8,
+    "loop_config": {"core_start": 6, "core_end": 18, "num_passes": 3}}}
+loop_requests = []
+
+
+def loop_urlopen(request, timeout=None):
+    url = request.full_url
+    loop_requests.append((request.get_method(), url, request.get_header("Range")))
+    if url == model_discovery.HF_API + "/maker/Loop-GGUF":
+        return FakeResponse({"id": "maker/Loop-GGUF", "gguf": {"architecture": "inkling2_loop"},
+                             "cardData": {"base_model": "maker/Loop"},
+                             "siblings": [{"rfilename": f}
+                                          for f in ("Loop-UD-Q4_K_M.gguf",
+                                                    "Loop-UD-Q8_K_XL.gguf")]})
+    if url.endswith("/maker/Loop/resolve/main/config.json"):
+        return FakeResponse(LOOP_CONFIG)
+    if request.get_method() == "HEAD":
+        return FakeResponse(length={"Loop-UD-Q4_K_M.gguf": 16 * GB,
+                                    "Loop-UD-Q8_K_XL.gguf": 22 * GB}[url.rsplit("/", 1)[-1]])
+    if url.endswith("/Loop-UD-Q4_K_M.gguf") and request.get_header("Range"):
+        return RangeResponse(loop_header, loop_file_size)
+    raise AssertionError(f"unexpected fake URL {url}")
+
+
+try:
+    looped = model_discovery.resolve_hf_model(
+        "maker/Loop-GGUF", catalog_path=catalog, urlopen_fn=loop_urlopen)
+except model_discovery.DiscoveryError as error:
+    looped = {"error": str(error)}
+check(looped.get("n_layers") == 8 and looped.get("layer_visits") == 2.0
+      and looped.get("recurrent_bytes") == 770310144
+      and looped.get("architecture") == "inkling2_loop"
+      and abs(looped.get("expert_fraction", 0) - 900 / 1100) < 1e-9
+      and looped.get("active_ratio") == 8 / 128,
+      f"a looped MoE config hands geometry to the GGUF header: 48 cache slots, "
+      f"8 of them full context, the experts' share of the file ({looped})")
+check(any(method == "GET" and (rng or "").startswith("bytes=0-")
+          for method, _url, rng in loop_requests),
+      "the header is read with a ranged request, not the whole weight")
+# Planted: with the loop removed from the config, the reading that ignores the
+# loop is the one that runs, and it bills half the cache slots. That is the
+# defect the refusal exists to prevent.
+plain = model_discovery._geometry({"text_config": {
+    k: v for k, v in LOOP_CONFIG["text_config"].items() if k != "loop_config"}})
+check(plain["n_layers"] == 24 and plain["active_ratio"] == 8 / 128,
+      "n_routed_experts is read as the expert count")
+loop_refused = None
+try:
+    model_discovery._geometry(LOOP_CONFIG)
+except model_discovery.DiscoveryError as error:
+    loop_refused = str(error)
+check(loop_refused and "loop" in loop_refused,
+      f"a config with looped layers is refused by the config reader ({loop_refused})")
+
+# Experts in RAM: too big for the card, the shared part fits it.
+moe_like = {"model_bytes": 12 * GB, "n_layers": 8, "n_kv_heads": 8,
+            "head_dim": 128, "recurrent_bytes": 0, "active_ratio": 8 / 128,
+            "expert_fraction": 0.9, "layer_visits": 2.0}
+in_ram = model_discovery.fit_report(moe_like, 4096, overhead_mb=768,
+                                     ram_mb=16000, bandwidth_gbs=128.0,
+                                     ram_bandwidth_gbs=14.0)
+shared_s = 1.2 * GB * 2 / (128e9 * 0.595)
+expert_s = 10.8 * GB * (8 / 128) * 2 / (14e9 * 0.595)
+check(not in_ram["fits"] and in_ram["experts_in_ram"]
+      and in_ram["experts_tps"] is not None
+      and abs(in_ram["experts_tps"] - 1 / (shared_s + expert_s)) < 1e-6,
+      f"a MoE too big for the card runs with its experts in RAM, at the speed of "
+      f"two buses ({in_ram['experts_tps']} tok/s)")
+check(model_discovery.fit_cell(in_ram, model_discovery.text)
+      == model_discovery.text("model.fit.experts_cell"),
+      "and the card column says so")
+dense_like = dict(moe_like, expert_fraction=0.0, active_ratio=1.0)
+dense_report = model_discovery.fit_report(dense_like, 4096, overhead_mb=768,
+                                          ram_mb=16000, bandwidth_gbs=128.0,
+                                          ram_bandwidth_gbs=14.0)
+check(not dense_report["experts_in_ram"] and dense_report["partial"],
+      "a dense model of the same size has no experts to move, only layers")
+short_ram = model_discovery.fit_report(moe_like, 4096, overhead_mb=768,
+                                       ram_mb=8000)
+check(not short_ram["experts_in_ram"],
+      "experts that do not fit the RAM left are not offered there")
+check(abs(model_discovery.bytes_per_token(moe_like)
+          - (1.2 * GB + 10.8 * GB * 8 / 128) * 2) < 1,
+      "a token reads the shared part whole, its experts, and every loop visit")
+
+# One precision per target, the largest that runs there, and why.
+# The fixture's experts are 900 of 1100 bytes, so Q8's shared part is 4 GiB.
+small_target = {"name": "Small", "vram_mb": 8192, "overhead_mb": 768,
+                "ram_mb": 30000, "bandwidth_gbs": 128.0, "ram_bandwidth_gbs": 14.0,
+                "context": 16384, "build": 10955}
+big_target = {"name": "Big", "vram_mb": 30720, "overhead_mb": 1536,
+              "ram_mb": None, "bandwidth_gbs": 300.0, "ram_bandwidth_gbs": None,
+              "context": 16384, "build": 13171}
+tiny_target = dict(big_target, name="Tiny", vram_mb=8192, overhead_mb=768)
+empty_pick = {"quantization": None, "mode": None, "loads": None,
+              "tokens_per_second": None, "file": None, "reason": ""}
+try:
+    picks = {pick["target"]: pick for pick in model_discovery.choose_quantizations(
+        looped, [small_target, big_target, tiny_target], urlopen_fn=loop_urlopen)}
+except (KeyError, model_discovery.DiscoveryError) as error:
+    picks = {}
+    empty_pick["reason"] = f"{type(error).__name__}: {error}"
+picks = {name: picks.get(name, empty_pick) for name in ("Small", "Big", "Tiny")}
+check(picks["Big"]["quantization"] == "UD-Q8_K_XL" and picks["Big"]["mode"] == "fits"
+      and picks["Big"]["loads"] is True and picks["Big"]["tokens_per_second"],
+      f"the big card gets the largest precision, whole on the card ({picks['Big']})")
+check(picks["Small"]["mode"] == "experts_in_ram"
+      and picks["Small"]["quantization"] == "UD-Q8_K_XL"
+      and picks["Small"]["loads"] is False
+      and "10955" in picks["Small"]["reason"] and "12611" in picks["Small"]["reason"],
+      f"the small card keeps the experts in RAM and says its llama.cpp is too old "
+      f"({picks['Small']['reason']})")
+check(picks["Tiny"]["file"] is None and "UD-Q4_K_M" in picks["Tiny"]["reason"]
+      and "7.25" in picks["Tiny"]["reason"],
+      f"a card nothing fits says how much the smallest needs ({picks['Tiny']['reason']})")
 
 print()
 if failures:

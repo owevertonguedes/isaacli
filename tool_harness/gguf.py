@@ -46,6 +46,9 @@ _KEPT_KEYS = ("tokenizer.chat_template",)
 # keeps the walk from costing a system call per token, and the walk itself is
 # still bounded by the file size like every other read here.
 _SKIP_BLOCK_BYTES = 1 << 20
+# llama-server's default micro-batch, which a sliding-window cache holds on top
+# of its window.
+SERVER_MICRO_BATCH = 512
 
 
 class GGUFError(RuntimeError):
@@ -172,31 +175,125 @@ def read_metadata(path):
     try:
         size = path.stat().st_size
         with path.open("rb") as handle:
-            reader = _Reader(handle, size)
-            if reader.take(4) != MAGIC:
-                raise GGUFError("the file does not start with the GGUF magic")
-            version = reader.scalar("<I", 4)
-            if version not in SUPPORTED_VERSIONS:
-                raise GGUFError(f"GGUF version {version} is not supported")
-            tensor_count = reader.scalar("<Q", 8)
-            kv_count = reader.scalar("<Q", 8)
-            if kv_count > size:
-                raise GGUFError(f"{kv_count} metadata keys exceed the file size")
-            metadata = {}
-            for _ in range(kv_count):
-                key = reader.string()
-                value_type = reader.scalar("<I", 4)
-                if key.startswith(_SKIPPED_PREFIXES) and key not in _KEPT_KEYS:
-                    reader.skip_value(value_type)
-                    continue
-                metadata[key] = reader.value(value_type)
+            return read_header(handle, size)
+    except OSError as error:
+        raise GGUFError(str(error)) from error
+
+
+def read_header(handle, size, tensors=False):
+    """The header of a GGUF read from any seekable handle over `size` bytes.
+
+    `size` is the size of the whole file, not of what the handle holds: a
+    header fetched over HTTP is the first megabytes of a file of gigabytes, and
+    every length is still checked against the file it came from. A handle that
+    ends early fails with "header ends before the value it declared".
+
+    With `tensors`, the tensor directory is read too and `tensor_bytes` maps
+    each tensor name to its size on disk, taken from the offsets the file
+    itself declares. That is what tells the experts of a mixture of experts
+    apart from the part every token reads, without a table of quantization
+    block sizes that would age with every new type.
+    """
+    try:
+        reader = _Reader(handle, size)
+        if reader.take(4) != MAGIC:
+            raise GGUFError("the file does not start with the GGUF magic")
+        version = reader.scalar("<I", 4)
+        if version not in SUPPORTED_VERSIONS:
+            raise GGUFError(f"GGUF version {version} is not supported")
+        tensor_count = reader.scalar("<Q", 8)
+        kv_count = reader.scalar("<Q", 8)
+        if kv_count > size:
+            raise GGUFError(f"{kv_count} metadata keys exceed the file size")
+        if tensor_count > size:
+            raise GGUFError(f"{tensor_count} tensors exceed the file size")
+        metadata = {}
+        for _ in range(kv_count):
+            key = reader.string()
+            value_type = reader.scalar("<I", 4)
+            if key.startswith(_SKIPPED_PREFIXES) and key not in _KEPT_KEYS:
+                reader.skip_value(value_type)
+                continue
+            metadata[key] = reader.value(value_type)
+        header = {"version": version, "tensor_count": tensor_count,
+                  "metadata": metadata}
+        if tensors:
+            # Only the experts' share of the file comes from here, and the
+            # keys above are the geometry. A directory this cannot walk costs
+            # that share, never the model: an estimate without it bills the
+            # experts the old way, and the file is still listed and fitted.
+            try:
+                header["tensor_bytes"] = _tensor_bytes(reader, tensor_count,
+                                                       metadata, size)
+            except GGUFError as error:
+                debug.note("gguf.read_header", f"tensor directory unread: {error}")
+                header["tensor_bytes"] = {}
     except GGUFError:
         raise
     except OSError as error:
         raise GGUFError(str(error)) from error
     except struct.error as error:
         raise GGUFError(f"truncated header: {error}") from error
-    return {"version": version, "tensor_count": tensor_count, "metadata": metadata}
+    return header
+
+
+def _tensor_bytes(reader, tensor_count, metadata, size):
+    """Each tensor's size, from the offsets in the tensor directory."""
+    entries = []
+    for _ in range(tensor_count):
+        name = reader.string()
+        dimensions = reader.scalar("<I", 4)
+        if dimensions > 8:
+            raise GGUFError(f"tensor {name} declares {dimensions} dimensions")
+        reader.jump(8 * dimensions + 4)
+        entries.append((reader.scalar("<Q", 8), name))
+    alignment = metadata.get("general.alignment")
+    if not isinstance(alignment, int) or isinstance(alignment, bool) or alignment <= 0:
+        alignment = 32
+    data_start = -(-reader.handle.tell() // alignment) * alignment
+    entries.sort()
+    sizes = {}
+    for index, (offset, name) in enumerate(entries):
+        end = (entries[index + 1][0] if index + 1 < len(entries)
+               else size - data_start)
+        if end < offset:
+            raise GGUFError(f"tensor {name} ends before it starts")
+        sizes[name] = end - offset
+    return sizes
+
+
+# The most of a remote file read to find its header. Inkling-2-Mini declares
+# 744 tensors after a 200k-token vocabulary, and its directory ends at
+# 11979954 bytes (read 2026-12-16), so this leaves room for a vocabulary twice
+# as large. The limit is on what is fetched, not on what is kept: a header that
+# does not end inside it fails with the reason instead of fetching more.
+REMOTE_HEADER_BYTES = 32 * 1024 * 1024
+
+
+def read_remote_header(url, urlopen_fn, timeout, user_agent,
+                       limit=REMOTE_HEADER_BYTES):
+    """The header and tensor directory of a GGUF on a web server.
+
+    One ranged GET for the first `limit` bytes. The file size comes from the
+    Content-Range the server answers with, because every length in the header
+    is checked against it.
+    """
+    import io
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url, headers={
+        "Range": f"bytes=0-{limit - 1}", "User-Agent": user_agent})
+    try:
+        with urlopen_fn(request, timeout=timeout) as response:
+            span = response.headers.get("Content-Range") or ""
+            body = response.read(limit)
+    except (urllib.error.URLError, OSError, TimeoutError) as error:
+        raise GGUFError(f"could not read the header from {url}: {error}") from error
+    total = span.rpartition("/")[2]
+    if not total.isdigit():
+        raise GGUFError(f"{url} did not answer a byte range")
+    return read_header(io.BytesIO(body), int(total), tensors=True)
 
 
 def _first_int(value):
@@ -282,7 +379,18 @@ def geometry(path):
     whose geometry is unreadable has to say so on screen, which is the honest
     thing to say about a file nobody can measure.
     """
-    header = read_metadata(path)
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            header = read_header(handle, size, tensors=True)
+    except OSError as error:
+        raise GGUFError(str(error)) from error
+    return header_geometry(header, path.stem)
+
+
+def header_geometry(header, name):
+    """`geometry` for a header already read, local or fetched over HTTP."""
     metadata = header["metadata"]
     architecture = metadata.get("general.architecture")
     if not isinstance(architecture, str) or not architecture:
@@ -338,13 +446,66 @@ def geometry(path):
                        "of taking the discount")
             n_layers, recurrent_bytes = block_count, 0
 
+    # A looped model runs a core of its layers more than once per token with
+    # the same weights, and llama.cpp gives every visit its own cache slot:
+    # "each cache slot keeps its own KV and conv state", in
+    # src/models/inkling2-loop.cpp at b13362, with block + (passes - 1) *
+    # (end - start) slots. Inkling-2-Mini declares 24 blocks, a core of 6 to
+    # 18 and 3 passes, which is 48 slots: billing 24 would be half the cache.
+    slots = block_count
+    passes = _first_int(key("loop.count"))
+    start = _first_int(key("loop.start"))
+    end = _first_int(key("loop.end"))
+    if (block_count and passes and start is not None and end
+            and 0 <= start < end <= block_count):
+        slots = block_count + (passes - 1) * (end - start)
+        if n_layers == block_count:
+            n_layers = slots
+
+    def physical(slot):
+        if slot < (block_count or 0):
+            return slot
+        return start + (slot - block_count) % (end - start)
+
+    # A sliding-window layer keeps only its window, however long the context:
+    # llama.cpp sizes that cache as the window times the slots the server runs
+    # plus one micro-batch, padded to 256 cells (llama-kv-cache-iswa.cpp at
+    # b13362). Only a header that lists the pattern layer by layer is read this
+    # way; any other shape keeps every layer billed for the whole context.
+    pattern = key("attention.sliding_window_pattern")
+    window = _first_int(key("attention.sliding_window"))
+    if (n_layers == slots and slots and window and n_kv_heads and head_dim
+            and isinstance(pattern, list) and len(pattern) == block_count
+            and all(isinstance(item, bool) for item in pattern)):
+        sliding = sum(1 for slot in range(slots) if pattern[physical(slot)])
+        cells = -(-(window * hardware.DEFAULT_PARALLEL_SEQUENCES
+                    + SERVER_MICRO_BATCH) // 256) * 256
+        n_layers = slots - sliding
+        recurrent_bytes += hardware.kv_cache_bytes(
+            sliding, n_kv_heads, head_dim, cells)
+
+    # Inkling 2 keeps a short convolution of K, V, the attention output and the
+    # FFN output in every slot: 2 * n_embd_k_gqa + 2 * n_embd channels
+    # (src/models/inkling2.cpp at b13362), sized the way LFM2's state is.
+    conv_kernel = _first_int(key("shortconv.l_cache"))
+    if (architecture.startswith("inkling2") and conv_kernel and slots
+            and n_kv_heads and head_dim and embedding_length):
+        recurrent_bytes += hardware.shortconv_state_bytes(
+            slots, conv_kernel, 2 * n_kv_heads * head_dim + 2 * embedding_length)
+
+    expert_bytes = sum(size for tensor, size in
+                       (header.get("tensor_bytes") or {}).items()
+                       if "_exps." in tensor)
+
     return {
         "architecture": architecture,
+        "cache_slots": slots,
+        "expert_bytes": expert_bytes,
         # The file name is what the user sees in their own folder, so it is the
         # name. general.name is kept beside it because it is not always a name:
         # LFM2.5 ships with a hex digest there, and showing that would make the
         # list unreadable for the one model the machine can actually run.
-        "name": Path(path).stem,
+        "name": name,
         "declared_name": (metadata.get("general.name")
                           if isinstance(metadata.get("general.name"), str) else None),
         "n_layers": n_layers,

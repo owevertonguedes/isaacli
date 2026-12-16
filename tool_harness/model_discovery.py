@@ -13,6 +13,7 @@ from pathlib import Path
 
 import agent
 import debug
+import gguf
 import hardware
 import units
 from cli_i18n import t
@@ -192,18 +193,71 @@ def _base_model(payload):
 SAFE_GGUF_NAME = re.compile(r"[A-Za-z0-9_./+ -]+")
 
 
+# Unsloth publishes some models twice: the root files in its own layout, which
+# only its llama.cpp fork loads, and the same tensors renamed for mainline
+# llama.cpp under this folder, with a `.gguf_file` extension "so that tools
+# listing this repo do not mix the two layouts" (unsloth/Inkling-2-Mini-GGUF,
+# Mainline_Support/README.md, read 2026-12-16). This program runs mainline, so
+# where a root file has a twin here, the twin is the file.
+MAINLINE_DIR = "Mainline_Support/"
+
+
 def _gguf_files(payload):
     names = []
+    mainline = set()
     for sibling in payload.get("siblings") or []:
         name = sibling.get("rfilename") if isinstance(sibling, dict) else None
-        if not isinstance(name, str) or not name.lower().endswith(".gguf"):
+        if not isinstance(name, str):
+            continue
+        if name.startswith(MAINLINE_DIR) and name.lower().endswith(".gguf_file"):
+            mainline.add(name)
+        elif not name.lower().endswith(".gguf"):
             continue
         if ".." in name or not SAFE_GGUF_NAME.fullmatch(name):
             debug.note("model_discovery._gguf_files",
                        f"skipping a file whose name cannot be used safely: {name[:80]}")
+            mainline.discard(name)
             continue
-        names.append(name)
-    return names
+        if name not in mainline:
+            names.append(name)
+    return [twin if (twin := f"{MAINLINE_DIR}{name}_file") in mainline else name
+            for name in names]
+
+
+def quantization_bits(file_name):
+    """The bits per weight a precision label names, or None.
+
+    `UD-Q4_K_XL` is 4, `IQ3_XXS` is 3, `BF16` is 16. Only a ranking key for
+    choosing a default file before any size is known; the fit is decided later
+    from the real sizes.
+    """
+    label = quantization_label(file_name).casefold()
+    match = re.search(r"(?:^|[-_.])i?q(\d+)", label)
+    if match:
+        return int(match.group(1))
+    match = re.search(r"(?:^|[-_.])b?f(\d+)", label)
+    return int(match.group(1)) if match else None
+
+
+def weight_files(files):
+    """The files that are the model itself, without projectors and drafters.
+
+    A repository's weights are the bulk of its files and share one name; the
+    projector (`mmproj-*`), the speculative drafter (`dspark-*`) and the
+    calibration data carry other names. The most common name is the model, and
+    on a tie the name the others are built on: `dspark-inkling-2-mini` names
+    the drafter of `inkling-2-mini`, never the other way round.
+    """
+    stems = {}
+    for name in files:
+        stem = _weight_stem(name)
+        if stem is not None and not SPLIT_GGUF.search(name):
+            stems.setdefault(stem, []).append(name)
+    if not stems:
+        return []
+    best = max(stems, key=lambda stem: (
+        len(stems[stem]), sum(stem in other for other in stems if other != stem)))
+    return stems[best]
 
 
 def _select_gguf(files, selector=None):
@@ -226,9 +280,19 @@ def _select_gguf(files, selector=None):
         raise DiscoveryError(text(
             "model.discovery.error.many_matches", selector=selector,
         ))
-    preferred = [name for name in files if "q4_k_m" in name.casefold()]
+    preferred = [name for name in (weight_files(files) or files)
+                 if "q4_k_m" in name.casefold()]
     if preferred:
         return min(preferred, key=len)
+    # No Q4_K_M: the precision nearest to four bits stands in, so a repository
+    # that publishes only IQ3 and Q2 files is still a model and not an error.
+    # It is the starting row only; which precision fits each machine is chosen
+    # from the real sizes by `choose_quantizations`.
+    ranked = [name for name in weight_files(files)
+              if quantization_bits(name) is not None]
+    if ranked:
+        return min(ranked, key=lambda name: (
+            abs(quantization_bits(name) - 4), -quantization_bits(name), len(name)))
     raise DiscoveryError(text("model.discovery.error.file_required"))
 
 
@@ -299,7 +363,13 @@ def _geometry(config_payload):
         head_dim = int(head_dim)
     except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
         raise DiscoveryError(text("model.discovery.error.geometry")) from error
-    experts = payload.get("num_experts", payload.get("num_local_experts"))
+    if payload.get("loop_config") or config_payload.get("loop_config"):
+        # Looped layers get a cache slot per visit in llama.cpp, and nothing in
+        # this reading counts visits. Refusing hands the model to the GGUF
+        # header, which says it in llama.cpp's own words.
+        raise DiscoveryError(text("model.discovery.error.loop"))
+    experts = payload.get("num_experts", payload.get(
+        "num_local_experts", payload.get("n_routed_experts")))
     active = payload.get("num_experts_per_tok", payload.get("num_selected_experts"))
     if experts is None and active is None:
         ratio = 1.0
@@ -332,6 +402,69 @@ def _geometry(config_payload):
         "active_ratio": ratio,
         "recurrent_bytes": recurrent,
     }
+
+
+def _config_payload(config_repos, urlopen_fn, timeout):
+    for index, config_repo in enumerate(config_repos):
+        config_url = (f"{HF_ROOT}/{urllib.parse.quote(config_repo, safe='/')}"
+                      "/resolve/main/config.json")
+        try:
+            return _json_request(config_url, timeout=timeout, urlopen_fn=urlopen_fn)
+        except DiscoveryError as error:
+            missing = getattr(error.__cause__, "code", None) == 404
+            if not missing or index == len(config_repos) - 1:
+                raise
+            debug.note("model_discovery.config",
+                       f"{config_url} answered 404, reading geometry from {config_repos[index + 1]}")
+    raise DiscoveryError(text("model.discovery.error.geometry"))
+
+
+def _header_shape(file_url, urlopen_fn, timeout):
+    """The geometry `_geometry` returns, read from the weight's own header."""
+    try:
+        header = gguf.read_remote_header(file_url, urlopen_fn, timeout,
+                                         agent.USER_AGENT)
+        shape = gguf.header_geometry(header, Path(file_url).stem)
+    except gguf.GGUFError as error:
+        raise DiscoveryError(text("model.discovery.error.header", error=error)) from error
+    if not all(shape.get(key) for key in ("n_layers", "n_kv_heads", "head_dim")):
+        raise DiscoveryError(text("model.discovery.error.geometry"))
+    experts, used = shape.get("expert_count"), shape.get("expert_used_count")
+    total = sum(header["tensor_bytes"].values())
+    return {
+        "n_layers": shape["n_layers"],
+        "block_count": shape["block_count"],
+        "n_kv_heads": shape["n_kv_heads"],
+        "head_dim": shape["head_dim"],
+        "active_ratio": (used / experts if experts and used and used <= experts
+                         else 1.0),
+        "recurrent_bytes": shape["recurrent_bytes"] or 0,
+        # A fraction, not bytes, so the repository's other precisions get an
+        # estimate without a header read each. It is close, not exact: dynamic
+        # quantizations keep the shared tensors wider, and the experts are
+        # 0.896 of Inkling-2-Mini's UD-Q3_K_XL and 0.858 of its UD-Q8_K_XL.
+        "expert_fraction": shape["expert_bytes"] / total if total else 0.0,
+        "layer_visits": shape["cache_slots"] / shape["block_count"],
+        "architecture": shape["architecture"],
+    }
+
+
+def bytes_per_token(model):
+    """Weight bytes one token reads: everything shared plus its experts.
+
+    `active_ratio` alone bills only the experts' share of the file, as if the
+    attention and embeddings were experts too. When the header said how much
+    of the file the experts are, the shared part is read in full and the
+    experts at the ratio, and a looped model reads it all once per visit
+    (Inkling-2-Mini: 48 visits of 24 layers).
+    """
+    total = model["model_bytes"]
+    ratio = model.get("active_ratio", 1.0)
+    fraction = model.get("expert_fraction") or 0.0
+    visits = model.get("layer_visits") or 1.0
+    if fraction:
+        return (total * (1 - fraction) + total * fraction * ratio) * visits
+    return hardware.bytes_read_per_token(total, ratio) * visits
 
 
 def _seed_maps(catalog_path):
@@ -545,20 +678,22 @@ def resolve_hf_model(reference, file_name=None, catalog_path=None,
     # comes from it: `upstream` stays unset, so no score is inherited.
     if not upstream and guessed != repo:
         config_repos.append(guessed)
-    for index, config_repo in enumerate(config_repos):
-        config_url = (f"{HF_ROOT}/{urllib.parse.quote(config_repo, safe='/')}"
-                      "/resolve/main/config.json")
+    file_url = (f"{HF_ROOT}/{quoted_repo}/resolve/main/"
+                f"{urllib.parse.quote(selected_file, safe='/')}")
+    try:
+        shape = _geometry(_config_payload(config_repos, urlopen_fn, timeout))
+    except DiscoveryError as error:
+        # config.json is written for transformers, and each new architecture
+        # names its fields its own way (Inkling 2 says n_routed_experts and
+        # loops its middle layers). The GGUF header is written for llama.cpp,
+        # in the names llama.cpp allocates from, so it is the second reading.
         try:
-            config_payload = _json_request(
-                config_url, timeout=timeout, urlopen_fn=urlopen_fn)
-            break
-        except DiscoveryError as error:
-            missing = getattr(error.__cause__, "code", None) == 404
-            if not missing or index == len(config_repos) - 1:
-                raise
-            debug.note("model_discovery.config",
-                       f"{config_url} answered 404, reading geometry from {config_repos[index + 1]}")
-    shape = _geometry(config_payload)
+            shape = _header_shape(file_url, urlopen_fn, timeout)
+        except DiscoveryError as header_error:
+            debug.note("model_discovery.header", str(header_error))
+            raise error from None
+        debug.note("model_discovery.header",
+                   f"{repo}: {error}; geometry read from the GGUF header instead")
     # Geometry may come from the upstream model, because a derivative keeps the
     # architecture. A score may not. An uncensored or otherwise modified build
     # declares the official model as its base, and inheriting the base model's
@@ -567,8 +702,6 @@ def resolve_hf_model(reference, file_name=None, catalog_path=None,
     # caught. Only a plain quantization of the catalogued model keeps the score.
     if evidence is None and not _is_plain_quantization(repo, upstream):
         upstream = None
-    file_url = (f"{HF_ROOT}/{quoted_repo}/resolve/main/"
-                f"{urllib.parse.quote(selected_file, safe='/')}")
     model_bytes = _content_length(file_url, timeout=timeout, urlopen_fn=urlopen_fn)
     evidence = evidence or by_upstream.get((upstream or "").casefold())
     if (evidence is None and live_evidence
@@ -600,6 +733,10 @@ def resolve_hf_model(reference, file_name=None, catalog_path=None,
         "head_dim": shape["head_dim"],
         "recurrent_bytes": shape["recurrent_bytes"],
         "active_ratio": shape["active_ratio"],
+        "expert_fraction": shape.get("expert_fraction", 0.0),
+        "layer_visits": shape.get("layer_visits", 1.0),
+        "architecture": shape.get("architecture") or (
+            repo_payload.get("gguf") or {}).get("architecture"),
         "benchmark": benchmark,
         "benchmark_source": evidence.get("benchmark_source"),
         "benchmark_owner": evidence.get("benchmark_owner"),
@@ -623,7 +760,7 @@ SPLIT_GGUF = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.I)
 # screen showed three identical rows with three different sizes.
 QUANTIZATION = re.compile(
     r"(?i)(?:^|[-_.])((?:ud[-_.])?(?:i?q\d+|bf16|f16|f32)(?:[-_.][a-z0-9]+)*)"
-    r"\.gguf$")
+    r"\.gguf(?:_file)?$")
 
 
 def quantization_label(file_name):
@@ -641,6 +778,8 @@ def _weight_stem(file_name):
     forbidden names, which would age: a real precision of this model carries
     this model's name and a precision, and lives beside it.
     """
+    if file_name.startswith(MAINLINE_DIR):
+        file_name = file_name[len(MAINLINE_DIR):]
     match = QUANTIZATION.search(file_name)
     if not match or "/" in file_name:
         return None
@@ -702,6 +841,126 @@ def quantization_variants(model, urlopen_fn=urllib.request.urlopen,
     return variants
 
 
+def default_targets():
+    """Where a model can run: this machine, then each Kaggle accelerator.
+
+    This machine counts its RAM, because both local engines spill what the
+    card cannot hold. A Kaggle kernel does not: it launches with every layer on
+    the card, so only the card is offered there.
+    """
+    import cli_kaggle
+    import llama_cpp
+
+    local = hardware.summarise(hardware.detect().get("gpus"))
+    targets = [{
+        "name": machine_label(local) if local["gpu_count"] else text("model.table.no_gpu"),
+        "vram_mb": local["vram_mb"],
+        "overhead_mb": hardware.overhead_mb(local["gpu_count"]),
+        "ram_mb": hardware.ram_available_mb(),
+        "bandwidth_gbs": local["bandwidth_gbs"],
+        "ram_bandwidth_gbs": hardware.ram_bandwidth_gbs(),
+        "context": DEFAULT_CONTEXT,
+        "build": llama_cpp.local_build(),
+    }]
+    for shape in cli_kaggle.ACCELERATOR_PREFERENCE:
+        accelerator = cli_kaggle.ACCELERATORS[shape]
+        targets.append({
+            "name": accelerator["column"],
+            "vram_mb": accelerator["vram_mb"],
+            "overhead_mb": accelerator["overhead_mb"],
+            "ram_mb": None,
+            "bandwidth_gbs": accelerator["bandwidth_gbs"],
+            "ram_bandwidth_gbs": None,
+            "context": cli_kaggle.MODEL_CONTEXT,
+            "build": llama_cpp.build_number(cli_kaggle.LLAMA_CPP_BUILD),
+            "machine_shape": shape,
+        })
+    return targets
+
+
+def choose_quantizations(model, targets, urlopen_fn=urllib.request.urlopen,
+                         timeout=DEFAULT_TIMEOUT):
+    """The largest precision of `model` that runs on each target, and why.
+
+    Largest, because the repository's own table says what fewer bits cost:
+    unsloth's Inkling-2-Mini card lists the same top token for 98.0% of tokens
+    at UD-Q4_K_XL and 94.7% at UD-IQ3_XXS. Whole on the card comes first;
+    then, on a machine whose RAM counts, experts in RAM, then layers split.
+    Returns one entry per target, `file` None when nothing fits at all.
+    """
+    import llama_cpp
+
+    variants = [model] + quantization_variants(
+        model, urlopen_fn=urlopen_fn, timeout=timeout)
+    choices = []
+    for target in targets:
+        reports = [fit_report(
+            variant, target["vram_mb"], overhead_mb=target["overhead_mb"],
+            context=target["context"], ram_mb=target.get("ram_mb"),
+            bandwidth_gbs=target.get("bandwidth_gbs"),
+            ram_bandwidth_gbs=target.get("ram_bandwidth_gbs"))
+            for variant in variants]
+        chosen, mode = None, None
+        for key in ("fits", "experts_in_ram", "partial"):
+            fitting = [report for report in reports if report.get(key)]
+            if fitting:
+                chosen, mode = max(fitting, key=lambda item: item["model_bytes"]), key
+                break
+        loads = llama_cpp.loads_architecture(model.get("architecture"),
+                                             target.get("build"))
+        entry = {"target": target["name"], "file": None, "quantization": None,
+                 "mode": mode, "tokens_per_second": None, "loads": loads}
+        if chosen is None:
+            smallest = min(reports, key=lambda item: item["model_bytes"])
+            entry["reason"] = text(
+                "model.pick.none", target=target["name"],
+                quantization=quantization_label(smallest["file"]),
+                total=units.gib(smallest["model_bytes"] + smallest["kv_bytes"]
+                                + smallest["fixed_bytes"]),
+                room=units.gib((max(0, target["vram_mb"] - target["overhead_mb"])
+                                + (target.get("ram_mb") or 0)) * 1024 * 1024))
+        else:
+            experts = int(chosen["model_bytes"] * (chosen.get("expert_fraction") or 0))
+            label = quantization_label(chosen["file"])
+            entry.update({
+                "file": chosen["file"], "quantization": label,
+                "model_bytes": chosen["model_bytes"],
+                "tokens_per_second": (
+                    chosen["experts_tps"] if mode == "experts_in_ram"
+                    else hardware.estimate_tokens_per_second(
+                        chosen["bytes_per_token"], target.get("bandwidth_gbs"))
+                    if mode == "fits" else None),
+                "reason": text(
+                    {"fits": "model.pick.card", "experts_in_ram": "model.pick.experts",
+                     "partial": "model.pick.partial"}[mode],
+                    quantization=label, target=target["name"],
+                    weights=units.gib(chosen["model_bytes"]),
+                    shared=units.gib(chosen["model_bytes"] - experts),
+                    experts=units.gib(experts),
+                    cache=units.gib(chosen["kv_bytes"] + chosen["fixed_bytes"]),
+                    context=chosen["context"],
+                    available=units.gib(max(0, target["vram_mb"] - target["overhead_mb"])
+                                        * 1024 * 1024)),
+            })
+            # Said only of a whole-card choice: a larger file may still run
+            # with its experts in RAM or split, and "does not fit" would then
+            # be false.
+            larger = [report for report in reports
+                      if report["model_bytes"] > chosen["model_bytes"]]
+            if larger and mode == "fits":
+                entry["reason"] += " " + text(
+                    "model.pick.larger",
+                    quantization=quantization_label(min(
+                        larger, key=lambda item: item["model_bytes"])["file"]))
+        if loads is False:
+            entry["reason"] += " " + text(
+                "model.pick.old_runtime", architecture=model.get("architecture"),
+                build=target.get("build"),
+                first=llama_cpp.ARCHITECTURE_FIRST_BUILD[model["architecture"]])
+        choices.append(entry)
+    return choices
+
+
 def origin(model):
     """Where a row's authority comes from: curation, a public score, or nothing.
 
@@ -726,13 +985,20 @@ def origin_label(model, translate=None):
 
 def discover_models(catalog_path, search=None, limit=6,
                     urlopen_fn=urllib.request.urlopen, timeout=DEFAULT_TIMEOUT,
-                    include_derived=False, memory_bytes=None):
+                    include_derived=False, memory_bytes=None, targets=None):
     """Discover and resolve live candidates while preserving search order.
 
     Without a search, the best-scoring leaderboard models whose Q4_K_M could
     fit `memory_bytes` come first, then what Hugging Face lists as GGUF. A
     leaderboard that cannot be reached leaves the GGUF list, with the cause in
     the errors.
+
+    A search names a model somebody is looking for, and the question after
+    "is it there" is "where does it run". So a search, or any call passing
+    `targets`, gives each model `targets`: the precision chosen for each place
+    it could run (`default_targets`, this machine and each Kaggle card) with
+    the reason. It costs a HEAD per precision, which is why the unsearched
+    lists the setup screens draw do not pay it.
     """
     errors = []
     leaders = []
@@ -803,11 +1069,17 @@ def discover_models(catalog_path, search=None, limit=6,
                 upstream=model.get("derived_from") or "?"))
             continue
         models.append(model)
+    if targets is None and search:
+        targets = default_targets()
+    for model in models if targets else ():
+        model["targets"] = choose_quantizations(
+            model, targets, urlopen_fn=urlopen_fn, timeout=timeout)
     return models, errors
 
 
 def fit_report(model, vram_mb, overhead_mb=hardware.DEFAULT_OVERHEAD_MB,
-               context=DEFAULT_CONTEXT, ram_mb=None):
+               context=DEFAULT_CONTEXT, ram_mb=None, bandwidth_gbs=None,
+               ram_bandwidth_gbs=None):
     kv_bytes = hardware.kv_cache_bytes(
         model["n_layers"], model["n_kv_heads"], model["head_dim"], context,
     )
@@ -827,9 +1099,7 @@ def fit_report(model, vram_mb, overhead_mb=hardware.DEFAULT_OVERHEAD_MB,
             model["model_bytes"], kv_bytes, vram_mb, overhead_mb=overhead_mb,
             fixed_bytes=fixed_bytes,
         ),
-        "bytes_per_token": hardware.bytes_read_per_token(
-            model["model_bytes"], model.get("active_ratio", 1.0),
-        ),
+        "bytes_per_token": bytes_per_token(model),
     })
     # Local screens only pass `ram_mb`: a borrowed Kaggle GPU is not helped by
     # this machine's RAM. Both local engines split a model that is too big for
@@ -837,6 +1107,26 @@ def fit_report(model, vram_mb, overhead_mb=hardware.DEFAULT_OVERHEAD_MB,
     result["partial"] = bool(ram_mb) and not result["fits"] and hardware.fits(
         model["model_bytes"], kv_bytes, vram_mb + ram_mb,
         overhead_mb=overhead_mb, fixed_bytes=fixed_bytes)
+    # A mixture of experts has a second way past the card, the one Magnitude
+    # builds on and llama.cpp offers as --n-cpu-moe: the experts stay in RAM
+    # and only the part every token reads sits on the card. Then the card has
+    # to hold the shared weights, the cache and the reserve, and RAM the
+    # experts. Speed follows the same arithmetic as everywhere else, with the
+    # experts' share of each token crossing the RAM bus instead of the card's.
+    experts = int(model["model_bytes"] * (model.get("expert_fraction") or 0.0))
+    result["experts_in_ram"] = bool(
+        ram_mb and experts and not result["fits"]
+        and experts <= ram_mb * 1024 * 1024
+        and hardware.fits(model["model_bytes"] - experts, kv_bytes, vram_mb,
+                          overhead_mb=overhead_mb, fixed_bytes=fixed_bytes))
+    result["experts_tps"] = None
+    if result["experts_in_ram"] and bandwidth_gbs and ram_bandwidth_gbs:
+        visits = model.get("layer_visits") or 1.0
+        shared = (model["model_bytes"] - experts) * visits
+        read = experts * model.get("active_ratio", 1.0) * visits
+        seconds = (shared / (bandwidth_gbs * 1e9 * hardware.DEFAULT_MBU)
+                   + read / (ram_bandwidth_gbs * 1e9 * hardware.DEFAULT_MBU))
+        result["experts_tps"] = 1 / seconds
     return result
 
 
@@ -845,6 +1135,8 @@ def fit_cell(report, translate=None):
     translate = translate or text
     if report["fits"]:
         return translate("model.fit.yes_cell")
+    if report.get("experts_in_ram"):
+        return translate("model.fit.experts_cell")
     if report.get("partial"):
         return translate("model.fit.partial_cell")
     return translate("model.fit.no_cell")
@@ -961,14 +1253,13 @@ def throughput_cell(model, machine_profile, fits=None):
     measured = local_measurement(model)
     if measured:
         return units.tps_short(measured["tokens_per_second"])
+    if fits is False and model.get("experts_tps"):
+        return units.tps_short(model["experts_tps"])
     bandwidth = (machine_profile or {}).get("bandwidth_gbs")
     if fits is False or not bandwidth or not model.get("model_bytes"):
         return EMPTY_CELL
     estimate = hardware.estimate_tokens_per_second(
-        hardware.bytes_read_per_token(
-            model["model_bytes"], model.get("active_ratio", 1.0)),
-        bandwidth,
-    )
+        bytes_per_token(model), bandwidth)
     return units.tps_short(estimate) if estimate else EMPTY_CELL
 
 
@@ -1282,7 +1573,9 @@ def rank_against_machine(models, translate=None):
             ranked.append((dict(item, fits=False), EMPTY_CELL, None))
             continue
         report = fit_report(item, vram_mb, overhead_mb=overhead_mb,
-                            ram_mb=hardware.ram_available_mb())
+                            ram_mb=hardware.ram_available_mb(),
+                            bandwidth_gbs=local["bandwidth_gbs"],
+                            ram_bandwidth_gbs=hardware.ram_bandwidth_gbs())
         if not gpu_count:
             # No card, so nothing was computed against one. The column heading
             # says CPU already, and a yes here would be a claim about this
