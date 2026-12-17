@@ -112,8 +112,25 @@ ACCELERATOR_PREFERENCE = ("NvidiaTeslaP100", "NvidiaTeslaT4")
 # build kept here that loads `inkling2_loop` and carries #33726, the CUDA
 # fusion of its relative-position bias.
 LLAMA_CPP_BUILD = "b13171"
+# How the runtime is packaged, apart from what it was built from. r1 carried
+# only libcudart and leaned on the image for cuBLAS; the GPU image of December
+# 2026 (Python 3.13) stopped shipping libcublas.so.12, and the b13171 runtime
+# died loading on 2026-12-16 after the weight was already attached. r2 carries
+# every CUDA library the build links. The revision is in the name because the
+# name is the reuse key: under the old name the broken asset would be found,
+# verified by listing, and attached again.
+RUNTIME_PACKAGE_REVISION = "r2"
+# The CUDA libraries a runtime cannot be served without, as listed prefixes.
+RUNTIME_CUDA_LIBRARIES = ("libcudart.so", "libcublas.so", "libcublasLt.so")
+
+
+def runtime_name(cuda_arch):
+    """The prepared runtime's folder, archive stem and dataset body."""
+    return f"llama-cuda-sm{cuda_arch}-{LLAMA_CPP_BUILD}-{RUNTIME_PACKAGE_REVISION}"
+
+
 BINARY_DATASET_SLUGS = {
-    "75": f"isaacli-llama-cuda-sm75-{LLAMA_CPP_BUILD}",
+    "75": f"isaacli-{runtime_name('75')}",
 }
 MODEL_DATASET_SLUGS = {
     "qwen38-27b": "isaacli-qwen38-27b-ud-q4-k-m",
@@ -1160,7 +1177,7 @@ def _preparation_slug(asset_slug):
 def _asset_refs(username, model):
     binary_slug = BINARY_DATASET_SLUGS.get(
         model.get("cuda_arch"),
-        f"isaacli-llama-cuda-sm{model.get('cuda_arch', 'unknown')}-{LLAMA_CPP_BUILD}",
+        f"isaacli-{runtime_name(model.get('cuda_arch', 'unknown'))}",
     )
     model_slug = MODEL_DATASET_SLUGS.get(
         model.get("alias"), _model_dataset_slug(model["alias"]))
@@ -1245,6 +1262,7 @@ KERNEL_VALUE_PATTERNS = {
     "__API_KEY__": re.compile(r"[A-Za-z0-9_-]+"),
     "__CUDA_ARCH__": re.compile(r"[0-9]+"),
     "__LLAMA_BUILD__": re.compile(r"b[0-9]+"),
+    "__RUNTIME_REVISION__": re.compile(r"r[0-9]+"),
     "__MACHINE_SHAPE__": re.compile(r"[A-Za-z0-9]+"),
     "__GPU_COUNT__": re.compile(r"[0-9]+"),
     "__SPLIT_MODE__": re.compile(r"[a-z]+"),
@@ -1525,6 +1543,7 @@ def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
         "__API_KEY__": api_key,
         "__CUDA_ARCH__": model.get("cuda_arch", ""),
         "__LLAMA_BUILD__": LLAMA_CPP_BUILD,
+        "__RUNTIME_REVISION__": RUNTIME_PACKAGE_REVISION,
         "__MACHINE_SHAPE__": model.get("machine_shape", ""),
         "__GPU_COUNT__": str(model.get("gpu_count", 0)),
         "__SPLIT_MODE__": "layer" if _needs_every_gpu(model) else "none",
@@ -1571,7 +1590,8 @@ def _render_preparation_kernel(folder, slug, cuda_arch, model=None,
     template_name = "prepare-weight-cpu.py.tmpl" if model else "prepare-assets-cpu.py.tmpl"
     template = (TEMPLATE_DIR / template_name).read_text(
         encoding="utf-8")
-    values = {"__CUDA_ARCH__": cuda_arch, "__LLAMA_BUILD__": LLAMA_CPP_BUILD}
+    values = {"__CUDA_ARCH__": cuda_arch, "__LLAMA_BUILD__": LLAMA_CPP_BUILD,
+              "__RUNTIME_REVISION__": RUNTIME_PACKAGE_REVISION}
     if model:
         values.update({
             "__MODEL_REPO__": model["repo"],
@@ -1684,8 +1704,9 @@ def _runtime_tree_present(files, root):
         and files.get(f"{root}/cloudflared-linux-amd64", 0) > 0
         and any(name.startswith(f"{root}/bin/libggml-cuda.so") and size > 0
                 for name, size in files.items())
-        and any(name.startswith(f"{root}/lib/libcudart.so") and size > 0
-                for name, size in files.items())
+        and all(any(name.startswith(f"{root}/lib/{library}") and size > 0
+                    for name, size in files.items())
+                for library in RUNTIME_CUDA_LIBRARIES)
     )
 
 

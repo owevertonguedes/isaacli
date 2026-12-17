@@ -22,6 +22,8 @@ if MODEL_NAME.endswith(".gguf_file"):
 API_KEY = "__API_KEY__"
 CUDA_ARCH = "__CUDA_ARCH__"
 LLAMA_BUILD = "__LLAMA_BUILD__"
+RUNTIME_REVISION = "__RUNTIME_REVISION__"
+RUNTIME_NAME = f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}-{RUNTIME_REVISION}"
 MACHINE_SHAPE = "__MACHINE_SHAPE__"
 GPU_COUNT = __GPU_COUNT__
 SPLIT_MODE = "__SPLIT_MODE__"
@@ -91,7 +93,7 @@ def input_file(name):
     return matches[0]
 
 
-runtime_root = Path(SCRATCH) / f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}"
+runtime_root = Path(SCRATCH) / RUNTIME_NAME
 
 
 def optional_input(name):
@@ -152,7 +154,7 @@ def report_vram(moment):
     print(f"[vram] {moment}: {' '.join(readings)}", flush=True)
 
 
-archive = optional_input(f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}.tar.gz")
+archive = optional_input(f"{RUNTIME_NAME}.tar.gz")
 mounted_server = optional_input("llama-server")
 if archive:
     stage("extracting the prepared runtime archive")

@@ -35,6 +35,7 @@ os.environ["KAGGLE_KEY"] = "ambient-key"
 
 import cli_kaggle
 BUILD = cli_kaggle.LLAMA_CPP_BUILD
+RUNTIME75 = cli_kaggle.runtime_name("75")
 import cli
 import cli_i18n
 import config
@@ -1167,7 +1168,9 @@ check("{" not in growing_error and "runner/part-" not in growing_error,
 complete_tree = ("name,size\nrunner/bin/llama-server,17896\n"
                  "runner/cloudflared-linux-amd64,39763452\n"
                  "runner/bin/libggml-cuda.so,42\n"
-                 "runner/lib/libcudart.so.12,7\n")
+                 "runner/lib/libcudart.so.12,7\n"
+                 "runner/lib/libcublas.so.12,7\n"
+                 "runner/lib/libcublasLt.so.12,7\n")
 with redirect_stdout(io.StringIO()):
     accepted_tree = cli_kaggle._wait_for_dataset(
         "/fake/kaggle", "owner/asset", "runner.tar.gz", 900,
@@ -1186,6 +1189,8 @@ required = {
     "runner/cloudflared-linux-amd64": 39763452,
     "runner/bin/libggml-cuda.so": 42,
     "runner/lib/libcudart.so.12": 7,
+    "runner/lib/libcublas.so.12": 7,
+    "runner/lib/libcublasLt.so.12": 7,
 }
 refused_each = []
 for absent in required:
@@ -1195,7 +1200,67 @@ for absent in required:
     emptied[absent] = 0
     refused_each.append(not cli_kaggle._runtime_tree_present(emptied, "runner"))
 check(all(refused_each) and cli_kaggle._runtime_tree_present(required, "runner"),
-      "a runtime missing or emptying any one of its four parts is still refused")
+      "a runtime missing or emptying any one of its six parts is still refused")
+
+# The runtime of 2026-12-16 was exactly this tree minus cuBLAS: it listed as
+# complete, was attached, and llama-server died loading with
+# `libcublas.so.12: cannot open shared object file`. The name carries the
+# packaging revision, so that asset is never the one looked for again.
+cudart_only = {name: size for name, size in required.items()
+               if "libcublas" not in name}
+check(not cli_kaggle._runtime_tree_present(cudart_only, "runner")
+      and RUNTIME75.endswith(f"{BUILD}-{cli_kaggle.RUNTIME_PACKAGE_REVISION}")
+      and cli_kaggle.RUNTIME_PACKAGE_REVISION != "r1"
+      and cli_kaggle.BINARY_DATASET_SLUGS["75"] != f"isaacli-llama-cuda-sm75-{BUILD}",
+      "a runtime carrying libcudart without cuBLAS is refused, and the broken name is not reused")
+
+# The preparation kernel copies what the build links, read from `ldd`. The
+# function is lifted out of the rendered template and run, so this exercises
+# the code that ships: a real listing is carried under its SONAME, and a build
+# that does not link cuBLAS from the toolkit stops the preparation with the
+# reason instead of publishing a runtime that dies on the card.
+carry_dir = root / "carry-render"
+carry_dir.mkdir()
+cli_kaggle._render_preparation_kernel(carry_dir, "account/prepare", "75")
+carry_source = next(path for path in carry_dir.iterdir()
+                    if path.suffix == ".py").read_text(encoding="utf-8")
+carry_tree = ast.parse(carry_source)
+carry_nodes = [
+    node for node in carry_tree.body
+    if (isinstance(node, ast.FunctionDef) and node.name == "carry_cuda_libraries")
+    or (isinstance(node, ast.Assign)
+        and any(getattr(target, "id", "") == "REQUIRED_CUDA_LIBRARIES"
+                for target in node.targets))]
+carry_namespace = {"shutil": shutil, "Path": Path}
+exec(compile(ast.Module(body=carry_nodes, type_ignores=[]),
+             "<rendered preparation>", "exec"), carry_namespace)
+toolkit = root / "toolkit" / "lib64"
+toolkit.mkdir(parents=True)
+for name in ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"):
+    (toolkit / name).write_bytes(name.encode())
+carried_to = root / "carried"
+carried_to.mkdir()
+ldd_listing = (
+    f"\tlinux-vdso.so.1 (0x00007ffd)\n"
+    f"\tlibcudart.so.12 => {toolkit}/libcudart.so.12 (0x1)\n"
+    f"\tlibcublas.so.12 => {toolkit}/libcublas.so.12 (0x2)\n"
+    f"\tlibcublasLt.so.12 => {toolkit}/libcublasLt.so.12 (0x3)\n"
+    f"\tlibcuda.so.1 => not found\n"
+    f"\tlibstdc++.so.6 => /lib/x86_64-linux-gnu/libstdc++.so.6 (0x4)\n")
+carried = carry_namespace["carry_cuda_libraries"](
+    ldd_listing, root / "toolkit", carried_to)
+check(sorted(carried) == ["libcublas.so.12", "libcublasLt.so.12", "libcudart.so.12"]
+      and sorted(path.name for path in carried_to.iterdir()) == sorted(carried),
+      "the preparation carries every toolkit library the build links, and nothing from the system")
+uncarried = ""
+try:
+    carry_namespace["carry_cuda_libraries"](
+        "\n".join(line for line in ldd_listing.splitlines() if "cublas" not in line),
+        root / "toolkit", root / "carried")
+except RuntimeError as error:
+    uncarried = str(error)
+check("libcublas.so" in uncarried and "libcublasLt.so" in uncarried,
+      f"a build that does not link cuBLAS stops the preparation and names it ({uncarried})")
 
 # A kernel's state is not a promise. One that has been RUNNING for longer than
 # the ceiling it was pushed with is stuck, and entering the wait buys four
@@ -1238,7 +1303,7 @@ runtime_pages = []
 
 def extracted_runtime_run(command, **_kwargs):
     runtime_pages.append(list(command))
-    root = f"llama-cuda-sm75-{BUILD}"
+    root = f"{RUNTIME75}"
     if "--page-token" not in command:
         return SimpleNamespace(
             returncode=0,
@@ -1250,11 +1315,13 @@ def extracted_runtime_run(command, **_kwargs):
         returncode=0,
         stdout=("name,size\n"
                 f"{root}/cloudflared-linux-amd64,39799316\n"
-                f"{root}/lib/libcudart.so,728800\n"), stderr="")
+                f"{root}/lib/libcudart.so,728800\n"
+                f"{root}/lib/libcublas.so.12,102500000\n"
+                f"{root}/lib/libcublasLt.so.12,491200000\n"), stderr="")
 
 
 cli_kaggle._verify_asset_dataset(
-    "/fake/kaggle", f"owner/isaacli-llama-cuda-sm75-{BUILD}", "binary", {},
+    "/fake/kaggle", f"owner/isaacli-{RUNTIME75}", "binary", {},
     extracted_runtime_run, {})
 
 # The wait that precedes that verification asked for the archive by name, and
@@ -1262,12 +1329,14 @@ cli_kaggle._verify_asset_dataset(
 # was reported as a failure. Measured on 2026-09-06 against a real prepared
 # runtime: the tree was complete and the archive was absent. Both directions are
 # proved here, because a wait that accepts anything is the same defect inverted.
-runtime_root = f"llama-cuda-sm75-{BUILD}"
+runtime_root = f"{RUNTIME75}"
 complete_tree = ("name,size\n"
                  f"{runtime_root}/bin/llama-server,17896\n"
                  f"{runtime_root}/bin/libggml-cuda.so,61158240\n"
                  f"{runtime_root}/cloudflared-linux-amd64,39763452\n"
-                 f"{runtime_root}/lib/libcudart.so,728800\n")
+                 f"{runtime_root}/lib/libcudart.so,728800\n"
+                 f"{runtime_root}/lib/libcublas.so.12,102500000\n"
+                 f"{runtime_root}/lib/libcublasLt.so.12,491200000\n")
 # Same tree with the tunnel binary missing, which the GPU kernel needs to
 # publish its URL at all.
 partial_tree = ("name,size\n"
@@ -1284,7 +1353,7 @@ try:
     cli_kaggle.time.sleep = lambda seconds: tree_clock.__setitem__(
         0, tree_clock[0] + seconds)
     opened = cli_kaggle._wait_for_dataset(
-        "/fake/kaggle", f"owner/isaacli-llama-cuda-sm75-{BUILD}",
+        "/fake/kaggle", f"owner/isaacli-{RUNTIME75}",
         f"{runtime_root}.tar.gz", 161292699,
         lambda *_a, **_k: SimpleNamespace(
             returncode=0, stdout=complete_tree, stderr=""),
@@ -1292,7 +1361,7 @@ try:
     incomplete = ""
     try:
         cli_kaggle._wait_for_dataset(
-            "/fake/kaggle", f"owner/isaacli-llama-cuda-sm75-{BUILD}",
+            "/fake/kaggle", f"owner/isaacli-{RUNTIME75}",
             f"{runtime_root}.tar.gz", 161292699,
             lambda *_a, **_k: SimpleNamespace(
                 returncode=0, stdout=partial_tree, stderr=""),
@@ -1352,7 +1421,7 @@ except RuntimeError as error:
 finally:
     cli_kaggle.time.monotonic = prepare_monotonic
     cli_kaggle.time.sleep = prepare_sleep
-check(prepared.get("binary") == f"owner/isaacli-llama-cuda-sm75-{BUILD}"
+check(prepared.get("binary") == f"owner/isaacli-{RUNTIME75}"
       and not prepare_error,
       f"preparing a runtime succeeds when Kaggle lists only the opened tree: {prepare_error[:70]}")
 check(len(runtime_pages) == 2
@@ -1413,7 +1482,7 @@ finally:
 # with the sentence deleted.
 orphan_sentence = cli_i18n.t(
     "cli.kaggle.prepare.published_anyway",
-    ref=f"owner/isaacli-llama-cuda-sm75-{BUILD}")
+    ref=f"owner/isaacli-{RUNTIME75}")
 check(bool(orphan_error)
       and orphan_sentence.split(".")[0] in orphan_screen.getvalue()
       and orphan_clock[0] < cli_kaggle.DATASET_READY_TIMEOUT_SECONDS,

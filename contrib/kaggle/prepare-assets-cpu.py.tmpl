@@ -9,15 +9,44 @@ from pathlib import Path
 
 CUDA_ARCH = "__CUDA_ARCH__"
 LLAMA_BUILD = "__LLAMA_BUILD__"
+RUNTIME_REVISION = "__RUNTIME_REVISION__"
+RUNTIME_NAME = f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}-{RUNTIME_REVISION}"
+# The CUDA libraries the runtime cannot load without. The GPU image of
+# December 2026 no longer ships cuBLAS 12, so the runtime carries it.
+REQUIRED_CUDA_LIBRARIES = ("libcudart.so", "libcublas.so", "libcublasLt.so")
 SCRATCH = Path(tempfile.gettempdir())
 CUDA_ROOT = SCRATCH / "cuda"
 SOURCE = SCRATCH / "llama.cpp"
-PACKAGE = SCRATCH / f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}"
-OUTPUT = Path("/kaggle/working") / f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}.tar.gz"
+PACKAGE = SCRATCH / RUNTIME_NAME
+OUTPUT = Path("/kaggle/working") / f"{RUNTIME_NAME}.tar.gz"
 
 
 def run(command, env=None):
     subprocess.run(command, check=True, env=env)
+
+
+def carry_cuda_libraries(ldd_output, cuda_root, destination):
+    """Copy every toolkit library the build links, under its SONAME only.
+
+    Kaggle opens the published archive and turns each symlink into a full
+    copy, so copying the `.so`, `.so.12` and `.so.12.x` chain would publish
+    cuBLAS three times. The loader asks for the SONAME, which is the name
+    `ldd` prints on the left, so that one file is all the runtime needs.
+    """
+    prefix = str(cuda_root).rstrip("/") + "/"
+    carried = []
+    for line in ldd_output.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == "=>" and parts[2].startswith(prefix):
+            shutil.copy2(parts[2], Path(destination) / parts[0])
+            carried.append(parts[0])
+    missing = [name for name in REQUIRED_CUDA_LIBRARIES
+               if not any(item.startswith(name) for item in carried)]
+    if missing:
+        raise RuntimeError(
+            f"the build does not link {', '.join(missing)} from {cuda_root}; "
+            f"carried {carried or 'nothing'}")
+    return carried
 
 
 installer = SCRATCH / "cuda.run"
@@ -50,9 +79,13 @@ subprocess.run([
 ], check=True, env=environment)
 shutil.copytree(SOURCE / "build" / "bin", PACKAGE / "bin")
 (PACKAGE / "lib").mkdir()
-for library in (CUDA_ROOT / "lib64").glob("libcudart.so*"):
-    if library.is_file():
-        shutil.copy2(library, PACKAGE / "lib" / library.name)
+lookup = dict(environment)
+lookup["LD_LIBRARY_PATH"] = f"{CUDA_ROOT / 'lib64'}:{PACKAGE / 'bin'}"
+linked = subprocess.run(
+    ["ldd", str(PACKAGE / "bin" / "libggml-cuda.so")],
+    check=True, capture_output=True, text=True, env=lookup).stdout
+carried = carry_cuda_libraries(linked, CUDA_ROOT, PACKAGE / "lib")
+print(f"[runtime] carried {' '.join(carried)}", flush=True)
 cloudflared = PACKAGE / "cloudflared-linux-amd64"
 run([
     "curl", "-fL", "-o", str(cloudflared),
