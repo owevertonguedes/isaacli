@@ -1379,6 +1379,20 @@ LOOP_CONFIG = {"text_config": {
     "n_routed_experts": 128, "num_experts_per_tok": 8,
     "loop_config": {"core_start": 6, "core_end": 18, "num_passes": 3}}}
 loop_requests = []
+# What the repository's card says, swapped per scenario below. None is a card
+# that answers 404.
+LOOP_CARD = [None]
+
+
+class TextResponse(FakeResponse):
+    def __init__(self, body):
+        super().__init__()
+        self.body = body
+
+    def read(self, _size=-1):
+        return self.body.encode("utf-8")
+
+
 
 
 def loop_urlopen(request, timeout=None):
@@ -1392,6 +1406,10 @@ def loop_urlopen(request, timeout=None):
                                                     "Loop-UD-Q8_K_XL.gguf")]})
     if url.endswith("/maker/Loop/resolve/main/config.json"):
         return FakeResponse(LOOP_CONFIG)
+    if url.endswith("/maker/Loop-GGUF/raw/main/README.md"):
+        if LOOP_CARD[0] is None:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return TextResponse(LOOP_CARD[0])
     if request.get_method() == "HEAD":
         return FakeResponse(length={"Loop-UD-Q4_K_M.gguf": 16 * GB,
                                     "Loop-UD-Q8_K_XL.gguf": 22 * GB}[url.rsplit("/", 1)[-1]])
@@ -1472,18 +1490,51 @@ big_target = {"name": "Big", "vram_mb": 30720, "overhead_mb": 1536,
 tiny_target = dict(big_target, name="Tiny", vram_mb=8192, overhead_mb=768)
 empty_pick = {"quantization": None, "mode": None, "loads": None,
               "tokens_per_second": None, "file": None, "reason": ""}
-try:
-    picks = {pick["target"]: pick for pick in model_discovery.choose_quantizations(
-        looped, [small_target, big_target, tiny_target], urlopen_fn=loop_urlopen)}
-except (KeyError, model_discovery.DiscoveryError) as error:
-    picks = {}
-    empty_pick["reason"] = f"{type(error).__name__}: {error}"
-picks = {name: picks.get(name, empty_pick) for name in ("Small", "Big", "Tiny")}
-check(picks["Big"]["quantization"] == "UD-Q8_K_XL" and picks["Big"]["mode"] == "fits"
-      and picks["Big"]["loads"] is True and picks["Big"]["tokens_per_second"],
-      f"the big card gets the largest precision, whole on the card ({picks['Big']})")
+# The card of the real repository, read 2026-12-17, cut to the table and a
+# line on each side so the parser has to find it rather than be handed it.
+INKLING_CARD = """Some prose before the table.
+
+| Quant | Size (GB) | Mean KLD vs UD-Q8_K_XL | Same top token |
+|---|---|---|---|
+| UD-IQ3_XXS | 11.66 | 0.0269 | 94.7% |
+| UD-Q3_K_XL | 13.63 | 0.0174 | 96.3% |
+| UD-IQ4_XS | 15.73 | 0.0109 | 97.7% |
+| UD-Q4_K_M | 16.61 | 0.0108 | 97.9% |
+| UD-Q4_K_XL | 17.63 | 0.0107 | 98.0% |
+
+<table><tr><td>Benchmark</td><td>79.2%</td></tr></table>
+"""
+card_reference, card_table = model_discovery.parse_agreement_table(INKLING_CARD)
+check(card_reference == "UD-Q8_K_XL" and card_table.get("ud-q4_k_m") == 97.9
+      and card_table.get("ud-iq3_xxs") == 94.7 and len(card_table) == 5,
+      f"the agreement table is read off the card as published ({card_reference}, {card_table})")
+check(model_discovery.parse_agreement_table(
+          "| Benchmark | Score |\n|---|---|\n| SWE | 79.2% |\n") == (None, {}),
+      "a card without the agreement column yields no table, not a guess")
+
+
+def choose_loop(card):
+    LOOP_CARD[0] = card
+    try:
+        found = {pick["target"]: pick for pick in model_discovery.choose_quantizations(
+            looped, [small_target, big_target, tiny_target], urlopen_fn=loop_urlopen)}
+    except (KeyError, model_discovery.DiscoveryError, AssertionError) as error:
+        found = {}
+        empty_pick["reason"] = f"{type(error).__name__}: {error}"
+    return {name: found.get(name, empty_pick) for name in ("Small", "Big", "Tiny")}
+
+
+# With the card's table, the big card gets the smallest precision that keeps
+# 97.5% of top tokens, not the largest that fits: the rule the user chose.
+picks = choose_loop("| Quant | Size | Same top token |\n|---|---|---|\n"
+                    "| UD-Q4_K_M | 16 | 97.9% |\n")
+check(picks["Big"]["quantization"] == "UD-Q4_K_M" and picks["Big"]["mode"] == "fits"
+      and picks["Big"]["loads"] is True and picks["Big"]["tokens_per_second"]
+      and "97.9" in picks["Big"]["reason"]
+      and "UD-Q8_K_XL" not in picks["Big"]["reason"],
+      f"the big card gets the smallest precision the card's table vouches for ({picks['Big']})")
 check(picks["Small"]["mode"] == "experts_in_ram"
-      and picks["Small"]["quantization"] == "UD-Q8_K_XL"
+      and picks["Small"]["quantization"] == "UD-Q4_K_M"
       and picks["Small"]["loads"] is False
       and "10955" in picks["Small"]["reason"] and "12611" in picks["Small"]["reason"],
       f"the small card keeps the experts in RAM and says its llama.cpp is too old "
@@ -1491,6 +1542,17 @@ check(picks["Small"]["mode"] == "experts_in_ram"
 check(picks["Tiny"]["file"] is None and "UD-Q4_K_M" in picks["Tiny"]["reason"]
       and "7.25" in picks["Tiny"]["reason"],
       f"a card nothing fits says how much the smallest needs ({picks['Tiny']['reason']})")
+# A card that answers 404 has no table, and Q4_K_M is the ceiling; a table that
+# puts Q4_K_M under the floor vouches for nothing, and the ceiling holds too.
+# Either way the larger precision that fits is not taken silently.
+for label, card in (("no card", None),
+                    ("below the floor", "| Quant | Same top token |\n|---|---|\n"
+                                        "| UD-Q4_K_M | 96.0% |\n")):
+    picks = choose_loop(card)
+    check(picks["Big"]["quantization"] == "UD-Q4_K_M"
+          and model_discovery.text("model.pick.rule_ceiling") in picks["Big"]["reason"],
+          f"{label}: Q4_K_M is the default ceiling and the reason says so ({picks['Big']['reason']})")
+LOOP_CARD[0] = None
 
 print()
 if failures:

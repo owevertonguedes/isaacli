@@ -878,20 +878,116 @@ def default_targets():
     return targets
 
 
+# The rule the user chose on 2026-12-17 for which precision a model gets when
+# several fit: the smallest that still picks the same top token as the
+# repository's reference for this share of tokens, by the repository's own
+# table. Fewer bytes per token is speed, and past this point the table says the
+# difference is small. Without a table, Q4_K_M is the default ceiling. A larger
+# precision is always one choice away on the quantization screen.
+AGREEMENT_FLOOR_PERCENT = 97.5
+DEFAULT_CEILING_LABEL = "q4_k_m"
+AGREEMENT_HEADER = "same top token"
+
+
+def parse_agreement_table(markdown):
+    """The "same top token" share per precision a model card publishes.
+
+    unsloth's cards carry a markdown table with a `Quant` column and a `Same
+    top token` column measured against their largest precision (Inkling-2-Mini,
+    read 2026-12-17: `| UD-Q4_K_M | 16.61 | 0.0108 | 97.9% |`). Returns the
+    reference the header names and `{label casefolded: percent}`; an empty dict
+    when the card has no such table, which is most cards.
+    """
+    lines = markdown.splitlines()
+    for index, line in enumerate(lines):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        lowered = [cell.casefold() for cell in cells]
+        if not line.lstrip().startswith("|") or AGREEMENT_HEADER not in lowered:
+            continue
+        quant_column = next((position for position, cell in enumerate(lowered)
+                             if cell.startswith("quant")), None)
+        if quant_column is None:
+            continue
+        agreement_column = lowered.index(AGREEMENT_HEADER)
+        reference = re.search(r"(?i)\bvs\.?\s+([A-Za-z0-9_.-]+)", line)
+        table = {}
+        for row in lines[index + 1:]:
+            if not row.lstrip().startswith("|"):
+                break
+            values = [cell.strip() for cell in row.strip().strip("|").split("|")]
+            if len(values) <= max(quant_column, agreement_column):
+                continue
+            share = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*%",
+                                 values[agreement_column])
+            if share and values[quant_column]:
+                table[values[quant_column].casefold()] = float(share.group(1))
+        if table:
+            return (reference.group(1) if reference else None), table
+    return None, {}
+
+
+def quantization_agreement(repo, urlopen_fn=urllib.request.urlopen,
+                           timeout=DEFAULT_TIMEOUT):
+    """The agreement table on `repo`'s card, or `(None, {})` without one.
+
+    A card that cannot be read is the same as a card without the table: the
+    rule then falls back to its ceiling, and the cause goes to --debug.
+    """
+    url = f"{HF_ROOT}/{urllib.parse.quote(repo, safe='/')}/raw/main/README.md"
+    request = urllib.request.Request(url, headers={"User-Agent": agent.USER_AGENT})
+    try:
+        with urlopen_fn(request, timeout=timeout) as response:
+            markdown = response.read(1024 * 1024).decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as error:
+        debug.note("model_discovery.quantization_agreement", f"{url}: {error}")
+        return None, {}
+    return parse_agreement_table(markdown)
+
+
+def preferred_report(fitting, reports, agreement):
+    """Which of the precisions that fit is the default, and by which rule.
+
+    `fitting` are the reports that run in one mode, `reports` every precision,
+    so the Q4_K_M ceiling is found even when it is not among the fitting ones.
+    Returns the report and "table", "ceiling" or "largest".
+    """
+    agreeing = [report for report in fitting
+                if agreement.get(quantization_label(report["file"]).casefold(), 0)
+                >= AGREEMENT_FLOOR_PERCENT]
+    if agreeing:
+        return min(agreeing, key=lambda item: item["model_bytes"]), "table"
+    ceiling = [report["model_bytes"] for report in reports
+               if quantization_label(report["file"]).casefold().endswith(
+                   DEFAULT_CEILING_LABEL)]
+    if ceiling:
+        capped = [report for report in fitting
+                  if report["model_bytes"] <= max(ceiling)]
+    else:
+        capped = [report for report in fitting
+                  if (quantization_bits(report["file"]) or 99) <= 4]
+    if capped:
+        return max(capped, key=lambda item: item["model_bytes"]), "ceiling"
+    return max(fitting, key=lambda item: item["model_bytes"]), "largest"
+
+
 def choose_quantizations(model, targets, urlopen_fn=urllib.request.urlopen,
                          timeout=DEFAULT_TIMEOUT):
-    """The largest precision of `model` that runs on each target, and why.
+    """The default precision of `model` on each target, and why.
 
-    Largest, because the repository's own table says what fewer bits cost:
-    unsloth's Inkling-2-Mini card lists the same top token for 98.0% of tokens
-    at UD-Q4_K_XL and 94.7% at UD-IQ3_XXS. Whole on the card comes first;
-    then, on a machine whose RAM counts, experts in RAM, then layers split.
-    Returns one entry per target, `file` None when nothing fits at all.
+    Not the largest that fits: the rule in `preferred_report`, chosen by the
+    user on 2026-12-17. unsloth's Inkling-2-Mini card lists the same top token
+    for 97.9% of tokens at UD-Q4_K_M (16.61 GB) and 98.0% at UD-Q4_K_XL, so
+    UD-Q8_K_XL (22.9 GB) bought a sliver of agreement for a third more bytes
+    read per token. Whole on the card comes first; then, on a machine whose
+    RAM counts, experts in RAM, then layers split. Returns one entry per
+    target, `file` None when nothing fits at all.
     """
     import llama_cpp
 
     variants = [model] + quantization_variants(
         model, urlopen_fn=urlopen_fn, timeout=timeout)
+    reference, agreement = ((None, {}) if len(variants) < 2 else
+                            quantization_agreement(model["repo"], urlopen_fn, timeout))
     choices = []
     for target in targets:
         reports = [fit_report(
@@ -900,11 +996,12 @@ def choose_quantizations(model, targets, urlopen_fn=urllib.request.urlopen,
             bandwidth_gbs=target.get("bandwidth_gbs"),
             ram_bandwidth_gbs=target.get("ram_bandwidth_gbs"))
             for variant in variants]
-        chosen, mode = None, None
+        chosen, mode, rule = None, None, None
         for key in ("fits", "experts_in_ram", "partial"):
             fitting = [report for report in reports if report.get(key)]
             if fitting:
-                chosen, mode = max(fitting, key=lambda item: item["model_bytes"]), key
+                chosen, rule = preferred_report(fitting, reports, agreement)
+                mode = key
                 break
         loads = llama_cpp.loads_architecture(model.get("architecture"),
                                              target.get("build"))
@@ -942,16 +1039,27 @@ def choose_quantizations(model, targets, urlopen_fn=urllib.request.urlopen,
                     available=units.gib(max(0, target["vram_mb"] - target["overhead_mb"])
                                         * 1024 * 1024)),
             })
-            # Said only of a whole-card choice: a larger file may still run
-            # with its experts in RAM or split, and "does not fit" would then
-            # be false.
+            if rule == "table":
+                entry["reason"] += " " + text(
+                    "model.pick.rule_table", quantization=label,
+                    share=agreement[label.casefold()],
+                    reference=reference or text("model.pick.rule_reference"),
+                    floor=AGREEMENT_FLOOR_PERCENT)
+            elif rule == "ceiling" and any(
+                    report["model_bytes"] > chosen["model_bytes"]
+                    for report in fitting):
+                entry["reason"] += " " + text("model.pick.rule_ceiling")
+            # Said only of a whole-card choice whose next size up really does
+            # not fit: a larger file may still run with its experts in RAM or
+            # split, and since the rule can stop below the largest that fits,
+            # "does not fit" would otherwise be false.
             larger = [report for report in reports
                       if report["model_bytes"] > chosen["model_bytes"]]
-            if larger and mode == "fits":
+            next_up = min(larger, key=lambda item: item["model_bytes"]) if larger else None
+            if next_up and mode == "fits" and not next_up.get("fits"):
                 entry["reason"] += " " + text(
                     "model.pick.larger",
-                    quantization=quantization_label(min(
-                        larger, key=lambda item: item["model_bytes"])["file"]))
+                    quantization=quantization_label(next_up["file"]))
         if loads is False:
             entry["reason"] += " " + text(
                 "model.pick.old_runtime", architecture=model.get("architecture"),
