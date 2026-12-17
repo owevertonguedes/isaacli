@@ -10,6 +10,27 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+# Wall clock at the top of the script, which is the moment Kaggle handed this
+# session a machine. Every `[phase]` line below is measured from here.
+SCRIPT_STARTED = time.time()
+
+
+def phase(name, detail=""):
+    """Stamp the end of one step of the start-up, in UTC and since the start.
+
+    Until 2026-12-17 nothing in this log carried a time, so a start-up of
+    eleven minutes could not be split into queue, attaching, copying the
+    runtime, reading the weight and the tunnel, and every idea for cutting it
+    was a guess. The client copies these lines into the session's `.timing`.
+    """
+    now = time.time()
+    print(f"[phase] {name} utc={time.strftime('%H:%M:%S', time.gmtime(now))} "
+          f"epoch={now:.1f} since_start={now - SCRIPT_STARTED:.1f}s"
+          + (f" {detail}" if detail else ""), flush=True)
+
+
+phase("script_started")
+
 MODEL_REPO = "__MODEL_REPO__"
 MODEL_FILE = "__MODEL_FILE__"
 MODEL_ALIAS = "__MODEL_ALIAS__"
@@ -186,6 +207,7 @@ else:
 
 server_binary = runtime_root / "bin" / "llama-server"
 server_binary.chmod(0o755)
+phase("runtime_ready")
 model_path = optional_input(MODEL_NAME)
 if model_path is None:
     # This branch is the expensive one and it is chosen silently by a name that
@@ -198,6 +220,7 @@ if model_path is None:
          f"https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}"])
 else:
     stage(f"using the attached weight at {model_path}")
+phase("weight_ready", f"bytes={model_path.stat().st_size}")
 def library_path(root):
     """Every directory of the prepared runtime that holds a shared object.
 
@@ -306,6 +329,7 @@ else:
           f"log. It will not end itself when the client goes quiet; only the "
           f"{SESSION_SECONDS} s ceiling applies.", flush=True)
     server = subprocess.Popen(server_command, env=server_env)
+phase("server_launched")
 
 cloudflared = f"{SCRATCH}/cloudflared"
 mounted_cloudflared = optional_input("cloudflared-linux-amd64")
@@ -492,6 +516,7 @@ while not serving():
     if ceiling_reached():
         end_session(f"the agreed ceiling of {SESSION_SECONDS} s ran out while loading")
     time.sleep(10)
+phase("server_answered")
 report_vram("with the model loaded and answering")
 
 # The switch, checked against the one call this script can be certain of.
@@ -534,6 +559,7 @@ while tunnel_url[0] is None:
                     "so the window that launched it is gone")
     time.sleep(5)
 url = tunnel_url[0]
+phase("url_published")
 print("TUNNEL_URL=" + url, flush=True)
 while server.poll() is None and tunnel.poll() is None:
     # Every beat the client sends is one decode, so the counter moving is the

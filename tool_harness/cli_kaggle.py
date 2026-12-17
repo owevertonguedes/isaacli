@@ -1968,6 +1968,11 @@ STAGE_PREFIX = "[setup]"
 # it is diagnosis rather than work, so it goes to --debug and never to a screen
 # somebody is watching for their URL.
 VRAM_PREFIX = "[vram]"
+# Lines the rendered kernel prints when a step of its start-up ends, with the
+# time. They are measurement, so they go to the session's `.timing` file and
+# to --debug, never to the screen.
+PHASE_PREFIX = "[phase]"
+PHASE_PATTERN = re.compile(r"^\[phase\] ([a-z_]+) .*?epoch=([0-9.]+)")
 
 
 def _kernel_state(executable, slug, run_fn=subprocess.run, env=None):
@@ -2003,9 +2008,37 @@ STREAM_ERROR_PATTERN = re.compile(r"^\d{3} (?:Client|Server) Error: ")
 STREAM_FAILURES_BEFORE_WARNING = 3
 
 
+def timing_path(log_path):
+    """Where the start-up of one session is written down, next to its log."""
+    return Path(log_path).with_suffix(".timing")
+
+
+def _write_timing(path, timing):
+    """Write the start-up of one session as a single JSON line.
+
+    Each phase is also given as seconds since the push, which is the number
+    the question "where do the minutes go" is asked in. Kernel stamps come from
+    Kaggle's clock and the push from this machine's, so a few seconds of skew
+    between the two are possible and the raw epochs are kept to show it.
+    """
+    pushed = timing.get("pushed")
+    since_push = {}
+    if pushed is not None:
+        for name, moment in timing.items():
+            if name != "pushed" and isinstance(moment, (int, float)):
+                since_push[name] = round(moment - pushed, 1)
+    record = dict(timing, since_push=since_push)
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with Path(path).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except OSError as error:
+        debug.note("cli_kaggle.timing", f"{path} could not be written: {error}")
+
+
 def discover_tunnel_url(executable, slug, timeout=SESSION_TIMEOUT_SECONDS,
                         popen_fn=subprocess.Popen, env=None,
-                        run_fn=subprocess.run, log_path=None):
+                        run_fn=subprocess.run, log_path=None, pushed_at=None):
     """Wait for the kernel to publish its tunnel URL, keeping what it says.
 
     The wait itself is `_follow_for_url` below. This exists to own the log
@@ -2015,6 +2048,9 @@ def discover_tunnel_url(executable, slug, timeout=SESSION_TIMEOUT_SECONDS,
     that says why they failed.
     """
     sink = None
+    timing = {"slug": slug}
+    if pushed_at is not None:
+        timing["pushed"] = round(pushed_at, 1)
     if log_path is not None:
         # Losing this file costs a measurement; failing the launch over it
         # would cost the quota the launch is already spending, so it is opened
@@ -2026,14 +2062,21 @@ def discover_tunnel_url(executable, slug, timeout=SESSION_TIMEOUT_SECONDS,
             debug.note("cli_kaggle.kernel_log",
                        f"{log_path} could not be opened: {error}")
     try:
-        return _follow_for_url(executable, slug, timeout, popen_fn, env,
-                               run_fn, sink)
+        url = _follow_for_url(executable, slug, timeout, popen_fn, env,
+                              run_fn, sink, timing)
+        timing["url_seen"] = round(time.time(), 1)
+        return url
     finally:
         if sink is not None:
             sink.close()
+        # Written on every way out, failures included: a start-up that died is
+        # the one whose phases most need reading.
+        if log_path is not None:
+            _write_timing(timing_path(log_path), timing)
 
 
-def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink):
+def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
+                    timing=None):
     """Follow the kernel's log until it publishes its tunnel URL.
 
     `kernels logs -f` returns immediately while the kernel is still queued,
@@ -2059,6 +2102,7 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink):
     deadline = time.monotonic() + timeout
     announced = set()
     state = ""
+    timing = {} if timing is None else timing
     # Reading the follower through a pipe is what makes it buffer. The Kaggle
     # CLI is Python, and Python writing to a pipe rather than a terminal fills
     # a block before it flushes any of it, so the last few hundred bytes of the
@@ -2111,6 +2155,9 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink):
                     stream_error = line.strip()
                 else:
                     stream_lines += 1
+                    # The stream replays from the start on every reopening, so
+                    # only the first sighting is a time.
+                    timing.setdefault("first_line_seen", round(time.time(), 1))
                 match = URL_PATTERN.search(line)
                 if match:
                     return match.group(1)
@@ -2121,6 +2168,16 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink):
                     announced.add(stage)
                     say(t("cli.kaggle.url.stage",
                           stage=stage[len(STAGE_PREFIX):].strip()))
+                elif stage.startswith(PHASE_PREFIX) and stage not in announced:
+                    announced.add(stage)
+                    stamped = PHASE_PATTERN.match(stage)
+                    name = stamped.group(1) if stamped else "unreadable"
+                    if stamped:
+                        timing.setdefault(name, float(stamped.group(2)))
+                    # One site per phase, because `debug.note` reports once
+                    # per site, as with the VRAM readings above.
+                    debug.note(f"cli_kaggle.kernel_phase[{name}]",
+                               stage[len(PHASE_PREFIX):].strip())
                 elif stage.startswith(VRAM_PREFIX) and stage not in announced:
                     announced.add(stage)
                     measurement = stage[len(VRAM_PREFIX):].strip()
@@ -2139,7 +2196,11 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink):
                 except subprocess.TimeoutExpired:
                     process.kill()
         state = _kernel_state(executable, slug, run_fn, env)
+        if state == "RUNNING":
+            # Read between reopenings, so it is late by at most one of them.
+            timing.setdefault("running_seen", round(time.time(), 1))
         if state in TERMINAL_STATES:
+            timing["ended_state"] = state
             raise RuntimeError(t("cli.kaggle.url.ended", slug=slug, state=state))
         failing_streams = (failing_streams + 1
                            if stream_error and not stream_lines else 0)
@@ -3432,6 +3493,7 @@ def run_kaggle(validation_cpu=False, input_fn=None, run_fn=subprocess.run,
             # The same figure on both sides. The kernel watches its own clock,
             # which is the brake that needs nobody alive; `-t` is Kaggle holding
             # to the same agreement if the script dies before its watch fires.
+            pushed_at = time.time()
             result = run_fn([str(executable), "kernels", "push", "-p", temporary,
                              "-t", str(session_seconds)], check=False,
                             capture_output=True, text=True, env=environment)
@@ -3447,7 +3509,8 @@ def run_kaggle(validation_cpu=False, input_fn=None, run_fn=subprocess.run,
         say(t("cli.kaggle.log_kept", path=log_file))
         url = discover_tunnel_url(
             executable, slug, timeout=session_seconds,
-            popen_fn=popen_fn, env=environment, log_path=log_file)
+            popen_fn=popen_fn, env=environment, log_path=log_file,
+            pushed_at=pushed_at)
         profile = save_kaggle_profile(
             url, slug, model, api_key, config_file, account=account)
     except KeyboardInterrupt:

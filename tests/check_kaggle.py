@@ -3668,6 +3668,12 @@ def queued_status(command, check=False, capture_output=False, text=False,
         returncode=0, stdout='has status "KernelWorkerStatus.QUEUED"', stderr="")
 
 
+def failed_status_early(command, check=False, capture_output=False, text=False,
+                        env=None, **kwargs):
+    return SimpleNamespace(
+        returncode=0, stdout='has status "KernelWorkerStatus.ERROR"', stderr="")
+
+
 original_sleep = cli_kaggle.time.sleep
 original_select = cli_kaggle.select.select
 try:
@@ -3769,6 +3775,91 @@ finally:
     cli_kaggle.select.select = original_select
 check(unwritable_url == "https://unwritable.trycloudflare.com",
       "a log that cannot be opened costs the log, never the launch")
+
+# The start-up is measured by phase (task 097). Until 2026-12-17 nothing in the
+# kernel's log carried a time, so eleven minutes from push to first line could
+# not be split into queue, attaching and loading. The kernel stamps each phase,
+# and the client writes them, with its own push time, to a `.timing` next to
+# the log, on success and on failure alike. None of it reaches the screen.
+phase_lines = [
+    "[phase] script_started utc=10:00:40 epoch=1000040.0 since_start=0.0s\n",
+    "[setup] copying the prepared runtime from the attached dataset\n",
+    "[phase] runtime_ready utc=10:00:52 epoch=1000052.0 since_start=12.0s\n",
+    "[phase] weight_ready utc=10:00:52 epoch=1000052.5 since_start=12.5s bytes=16609882112\n",
+    "[phase] server_launched utc=10:00:53 epoch=1000053.0 since_start=13.0s\n",
+    "[phase] server_answered utc=10:03:10 epoch=1000190.0 since_start=150.0s\n",
+    "[phase] url_published utc=10:03:11 epoch=1000191.0 since_start=151.0s\n",
+    "TUNNEL_URL=https://timed.trycloudflare.com\n"]
+timed_path = root / "kernel-logs" / "owner-isaacli-gpu-timed.log"
+timed_screen = io.StringIO()
+try:
+    cli_kaggle.time.sleep = lambda _seconds: None
+    cli_kaggle.select.select = lambda streams, _w, _x, _timeout=0: (
+        [stream for stream in streams if stream._lines], [], [])
+    with redirect_stdout(timed_screen):
+        timed_url = cli_kaggle.discover_tunnel_url(
+            "/fake/kaggle", "owner/isaacli-gpu-timed", timeout=60,
+            popen_fn=lambda command, **kwargs: _FakeLog(phase_lines),
+            run_fn=queued_status, log_path=timed_path, pushed_at=1000000.0)
+finally:
+    cli_kaggle.time.sleep = original_sleep
+    cli_kaggle.select.select = original_select
+timed_file = cli_kaggle.timing_path(timed_path)
+try:
+    timed_record = json.loads(timed_file.read_text(encoding="utf-8").splitlines()[-1])
+except (OSError, ValueError, IndexError) as error:
+    timed_record = {"unreadable": str(error)}
+check(timed_url == "https://timed.trycloudflare.com"
+      and timed_record.get("since_push", {}).get("script_started") == 40.0
+      and timed_record.get("since_push", {}).get("server_answered") == 190.0
+      and timed_record.get("since_push", {}).get("url_published") == 191.0
+      and "url_seen" in timed_record and "first_line_seen" in timed_record,
+      f"every start-up phase lands in the session's .timing, from the push ({timed_record})")
+check("[phase]" not in timed_screen.getvalue() and "epoch=" not in timed_screen.getvalue(),
+      "the phase stamps are measurement and stay off the screen")
+# The two ends agree on the format: the stamp the rendered kernel prints is
+# run here and read back with the client's own pattern, and every phase the
+# task asks for is stamped somewhere in the kernel.
+phase_tree = ast.parse(p100_source)
+phase_nodes = [node for node in phase_tree.body
+               if isinstance(node, ast.FunctionDef) and node.name == "phase"]
+phase_scope = {"time": time, "SCRIPT_STARTED": time.time() - 3}
+exec(compile(ast.Module(body=phase_nodes, type_ignores=[]),
+             "<rendered phase>", "exec"), phase_scope)
+phase_out = io.StringIO()
+with redirect_stdout(phase_out):
+    phase_scope["phase"]("weight_ready", "bytes=5")
+read_back = cli_kaggle.PHASE_PATTERN.match(phase_out.getvalue().strip())
+stamped_phases = set(re.findall(r'^\s*phase\("([a-z_]+)"', p100_source, re.M))
+check(read_back is not None and read_back.group(1) == "weight_ready"
+      and abs(float(read_back.group(2)) - time.time()) < 60
+      and stamped_phases >= {"script_started", "runtime_ready", "weight_ready",
+                             "server_launched", "server_answered", "url_published"},
+      f"the kernel's phase stamp is the one the client reads ({phase_out.getvalue().strip()!r}, {sorted(stamped_phases)})")
+died_path = root / "kernel-logs" / "owner-isaacli-gpu-died.log"
+try:
+    cli_kaggle.time.sleep = lambda _seconds: None
+    cli_kaggle.select.select = lambda streams, _w, _x, _timeout=0: (
+        [stream for stream in streams if stream._lines], [], [])
+    with redirect_stdout(io.StringIO()):
+        cli_kaggle.discover_tunnel_url(
+            "/fake/kaggle", "owner/isaacli-gpu-died", timeout=60,
+            popen_fn=lambda command, **kwargs: _FakeLog(phase_lines[:3]),
+            run_fn=failed_status_early, log_path=died_path, pushed_at=1000000.0)
+except RuntimeError:
+    pass
+finally:
+    cli_kaggle.time.sleep = original_sleep
+    cli_kaggle.select.select = original_select
+try:
+    died_record = json.loads(cli_kaggle.timing_path(died_path).read_text(
+        encoding="utf-8").splitlines()[-1])
+except (OSError, ValueError, IndexError) as error:
+    died_record = {"unreadable": str(error)}
+check(died_record.get("ended_state") == "ERROR"
+      and died_record.get("since_push", {}).get("runtime_ready") == 52.0
+      and "url_seen" not in died_record,
+      f"a start-up that dies still leaves the phases it reached ({died_record})")
 
 
 def failed_status(command, check=False, capture_output=False, text=False,
@@ -4336,6 +4427,7 @@ def run_ceiling(session_seconds, serving_answer, published=True, stamped=False,
         **_ceiling_constants,
         "decodes_served": lambda: decodes,
         "report_vram": lambda _moment: None,
+        "phase": lambda _name, _detail="": None,
         "url": "https://ceiling.trycloudflare.com",
         "tunnel_url": ["https://ceiling.trycloudflare.com"
                        if published else None],
@@ -4448,7 +4540,7 @@ stubborn_scope = {
     "server": stubborn, "tunnel": _Child(), "serving": lambda: True,
     **_ceiling_constants,
     "decodes_served": lambda: 0,
-    "report_vram": lambda _moment: None, "url": "https://x.trycloudflare.com",
+    "report_vram": lambda _moment: None, "phase": lambda _name, _detail="": None, "url": "https://x.trycloudflare.com",
     "tunnel_url": ["https://x.trycloudflare.com"],
 }
 try:
@@ -4593,7 +4685,7 @@ def run_idle(idle_seconds, beats, patience=200):
         "server": server, "tunnel": _Child(patience=patience),
         "serving": lambda: True, "decodes_served": lambda: counter[0],
         **_ceiling_constants,
-        "report_vram": lambda _moment: None,
+        "report_vram": lambda _moment: None, "phase": lambda _name, _detail="": None,
         "url": "https://idle.trycloudflare.com",
         "tunnel_url": ["https://idle.trycloudflare.com"],
     }
@@ -4677,6 +4769,7 @@ for stdbuf_exists, label in ((True, "present"), (False, "missing")):
         "threading": threading, "watch_server_log": lambda _stream: None,
         "server_command": ["/fake/llama-server", "-m", "weights.gguf"],
         "server_env": {}, "SESSION_SECONDS": 3600,
+        "phase": lambda _name, _detail="": None,
     }
     launch_screen = io.StringIO()
     with redirect_stdout(launch_screen):
