@@ -74,8 +74,14 @@ def set_read_budget(num_ctx):
 
 
 def _safe(path: str) -> Path:
-    p = (SANDBOX_ROOT / path.lstrip("/")).resolve()
     root = SANDBOX_ROOT.resolve()
+    # A model often names the workspace by its full path. Taken as is when it
+    # lands inside the workspace; any other absolute path is still read as
+    # relative to it, as before.
+    direct = Path(path).resolve() if os.path.isabs(path) else None
+    if direct is not None and (direct == root or root in direct.parents):
+        return direct
+    p = (SANDBOX_ROOT / path.lstrip("/")).resolve()
     if not (p == root or root in p.parents):
         raise ValueError(f"path outside the sandbox: {path}")
     return p

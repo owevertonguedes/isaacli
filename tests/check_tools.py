@@ -39,6 +39,20 @@ with tempfile.TemporaryDirectory() as tmp:
           "read_file reports a missing file instead of raising")
     check(tools.list_dir(".").splitlines() == ["notes.txt"], "list_dir lists the folder")
     check(tools.list_dir("missing").startswith("ERROR:"), "list_dir rejects a non-directory")
+    check(tools.list_dir(str(root)).splitlines() == ["notes.txt"],
+          "list_dir takes the workspace's own absolute path")
+    check(tools.read_file(str(root / "notes.txt")).startswith("first line\n"),
+          "read_file takes an absolute path inside the workspace")
+    outside = root.parent / (root.name + "-outside.txt")
+    outside.write_text("secret")
+    try:
+        try:
+            leaked = tools.read_file(f"{root}/../{outside.name}")
+        except ValueError:
+            leaked = ""
+        check("secret" not in leaked, "an absolute path that climbs out never reads outside")
+    finally:
+        outside.unlink()
 
     # A small model emits a literal '\n' thinking it is a line break.
     tools.write_file("escaped.txt", "a\\nb")
