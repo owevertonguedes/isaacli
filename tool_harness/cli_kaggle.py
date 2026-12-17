@@ -574,6 +574,11 @@ def _register_account_interactive(input_fn, config_file=None, executable=None,
     return login_account(executable, config_file, run_fn)
 
 
+# What the isolated venv gets: the CLI, and the module it imports without
+# declaring (see install_kaggle_cli).
+KAGGLE_PIP_PACKAGES = ("kaggle", "six")
+
+
 def install_kaggle_cli(input_fn=None, run_fn=subprocess.run, which_fn=shutil.which,
                        home_dir=None, record_path=None):
     """Install Kaggle into an isolated per-user venv and record ownership."""
@@ -598,7 +603,12 @@ def install_kaggle_cli(input_fn=None, run_fn=subprocess.run, which_fn=shutil.whi
         if result.returncode != 0:
             raise RuntimeError(t("cli.kaggle.install.venv_failed"))
         pip = env_dir / "bin" / "python"
-        result = run_fn([str(pip), "-m", "pip", "install", "kaggle"], check=False)
+        # kaggle 2.2.5 imports `six` without declaring it, and got it through
+        # python-dateutil until dateutil 4.0.0 dropped it. Measured
+        # 2026-12-17: a venv resolved then answered every command with
+        # `ModuleNotFoundError: No module named 'six'`, including `--version`.
+        result = run_fn([str(pip), "-m", "pip", "install"] + list(KAGGLE_PIP_PACKAGES),
+                        check=False)
         if result.returncode != 0:
             raise RuntimeError(t("cli.kaggle.install.pip_failed"))
         executable = env_dir / "bin" / "kaggle"

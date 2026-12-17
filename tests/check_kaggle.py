@@ -83,6 +83,9 @@ check(executable is not None and managed["installed_by"] == "isaacli",
       "install records that isaacli owns the isolated Kaggle CLI")
 check(not any("sudo" in part for command in commands for part in command),
       "the Kaggle install path never invokes sudo")
+pip_commands = [command for command in commands if "pip" in command]
+check(len(pip_commands) == 1 and {"kaggle", "six"} <= set(pip_commands[0]),
+      f"the venv gets six with the CLI, which imports it undeclared ({pip_commands})")
 
 record_without_ownership = root / "missing-record.json"
 managed_link = home / ".local" / "bin" / "kaggle"
