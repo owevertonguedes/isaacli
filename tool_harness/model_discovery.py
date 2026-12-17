@@ -49,12 +49,18 @@ NO_PUBLIC_SCORE_KEY = "model.score.none"
 
 def no_public_score(translate=None):
     return (translate or text)(NO_PUBLIC_SCORE_KEY)
+# Artificial Analysis runs its own evaluations on the original weights, so its
+# figures are third-party measurements, unlike the self-reported rows above.
+# Each task leads with the one of its rulers that asks the task's question:
+# Terminal-Bench 4.1 is an agent working in a terminal, FrontierCode-AA writes
+# new code, and the Intelligence Index is the broad one for explaining.
 TASK_RULERS = {
     "fix_bug": (
-        "swebench_verified", "swebench_lite", "swebench_pro", "aider_polyglot",
+        "aa_terminal_bench", "swebench_verified", "swebench_lite",
+        "swebench_pro", "aider_polyglot",
     ),
-    "build_new": ("aider_polyglot", "livecodebench_v6"),
-    "explain_code": ("gpqa_diamond",),
+    "build_new": ("aa_frontiercode", "aider_polyglot", "livecodebench_v6"),
+    "explain_code": ("aa_intelligence", "gpqa_diamond"),
 }
 
 
@@ -1379,6 +1385,9 @@ def throughput_cell(model, machine_profile, fits=None):
 # compared. A ruler with no entry here keeps its key, which is ugly and honest,
 # rather than being renamed to something nobody published.
 RULER_LABELS = {
+    "aa_intelligence": "Intelligence Index",
+    "aa_terminal_bench": "Terminal-Bench",
+    "aa_frontiercode": "FrontierCode",
     "swebench_verified": "SWE-bench",
     "swebench_lite": "SWE-bench Lite",
     "swebench_pro": "SWE-bench Pro",
@@ -1635,8 +1644,13 @@ def order_for_task(models, task):
     for ruler, members in sorted(
             (item for item in groups.items() if item[0]),
             key=lambda item: item[1][0][0]):
+        # The row shows a model's first score, so the score that placed it
+        # goes first: a list ordered by Terminal-Bench whose column shows the
+        # Intelligence Index puts two equal-looking numbers in a strict order.
         ordered.extend(
-            model for _position, model in sorted(
+            {**model, "scores": {ruler: model["scores"][ruler],
+                                 **model["scores"]}}
+            for _position, model in sorted(
                 members, key=lambda entry: -float(entry[1]["scores"][ruler]))
         )
     ordered.extend(model for _position, model in groups.get(None, []))

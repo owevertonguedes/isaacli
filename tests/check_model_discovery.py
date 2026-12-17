@@ -506,7 +506,7 @@ finally:
     setup_ollama.terminal_ui.select = original_ui_select
 
 check(result is None and "network disabled by test" in offline_title
-      and len(setup_ollama.LOCAL_CATALOG) == 6,
+      and len(setup_ollama.LOCAL_CATALOG) == 9,
       "discovery that returned nothing puts the cause on the screen, not behind it")
 check("Q4_K_M" not in screens[-1][0] and "Q4_K_M" not in quiet_out.getvalue()
       and len(screens[-1][1]) == 3,
@@ -683,15 +683,27 @@ check(local_order(None) == local_curated
       and local_order("explain_code") != local_curated
       and local_order("fix_bug") != local_curated,
       "the declared task really reorders the local list, not only the Kaggle one")
-# fix_bug and build_new coincided until Ornith-1.5-9B joined on 2026-09-14: it
-# publishes SWE-bench but neither Aider nor LiveCodeBench, so it is second when
-# fixing and last when building. A fact about the data, pinned so the next
-# catalogue edit that changes it is a visible change, not a silent one.
+# Facts about the data, pinned so the next catalogue edit that changes them is
+# a visible change, not a silent one. Since 2026-12-17 every task leads with an
+# Artificial Analysis ruler: K2-Horizon-7B and MiniCPM5 tie on the
+# Intelligence Index (11) but not on Terminal-Bench 4.1 (1.0 against 0.0), so
+# fixing puts K2 second and explaining puts MiniCPM5 second. Ornith-1.5-9B
+# publishes SWE-bench but neither Aider nor LiveCodeBench, so it is still last
+# when building.
+nanbeige = "hf.co/Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M"
 check(local_order("fix_bug") != local_order("build_new")
-      and local_order("fix_bug")[1] == "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
+      and all(local_order(task)[0] == nanbeige
+              for task in ("fix_bug", "build_new", "explain_code"))
+      and local_order("fix_bug")[1] == "hf.co/IFM/K2-Horizon-7B-GGUF:Q4_K_M"
+      and local_order("explain_code")[1] == "hf.co/openbmb/MiniCPM5-15B-A2.5B-GGUF:Q4_K_M"
       and local_order("build_new")[-1] == "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
       and local_order("explain_code") != local_order("fix_bug"),
       "reading code selects a different local order than fixing or building does")
+ranked = model_discovery.order_for_task(local_catalog, "fix_bug")
+check(next(iter(ranked[0]["scores"])) == "aa_terminal_bench"
+      and "Terminal-Bench 9.6" in model_discovery.ranking_cell(ranked[0])
+      and next(iter(local_catalog[0]["scores"])) == "aa_intelligence",
+      "the row shows the score that placed it, without changing the catalogue entry")
 
 check(model_discovery.matched_ruler(
           {"scores": {"gpqa_diamond": 89.2}}, "explain_code") == "gpqa_diamond"

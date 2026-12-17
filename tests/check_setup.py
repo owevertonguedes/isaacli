@@ -744,19 +744,19 @@ try:
     _, back_profile = config.profile(config.load(back_config))
     check(code == 0 and back_profile["provider"] == "openai_compatible",
           "going back in the model menu returns to the engine without repeating the language")
-    check(CURATED_REFERENCES[0].endswith(":UD-IQ1_M"),
-          "Qwen3.6-35B-A3B UD-IQ1_M is the first recommendation")
+    check(CURATED_REFERENCES[0] == "hf.co/Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M",
+          "Nanbeige4.3-3B, the highest Intelligence Index that fits, is the first recommendation")
     # The reference is a repository and a precision rather than an Ollama tag,
     # and that is load-bearing rather than cosmetic. `phi4-mini:latest` names
     # whatever that tag points at today, so no measurement can ever be pinned
     # to it: a report is about one file with one digest. The two rows that now
     # carry a measurement taken on this machine had to become file-exact to
     # carry it.
-    check(len(CURATED_REFERENCES) == 6
+    check(len(CURATED_REFERENCES) == 9
           and "hf.co/unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M"
           in CURATED_REFERENCES
           and "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M" in CURATED_REFERENCES,
-          "the official Phi-4 Mini and Ornith-1.5-9B are among the six recommendations, by file")
+          "the official Phi-4 Mini and Ornith-1.5-9B are among the nine recommendations, by file")
     floating = [item["reference"] for item in setup_ollama.LOCAL_CATALOG
                 if item.get("measured_here")
                 and not item["reference"].startswith("hf.co/")]
