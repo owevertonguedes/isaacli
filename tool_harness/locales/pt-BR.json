@@ -685,5 +685,13 @@
   "model.table.installed": "NO DISCO",
   "model.table.installed_yes": "sim",
   "model.table.installed_no": "não",
-  "model.table.origin": "ORIGEM"
+  "model.table.origin": "ORIGEM",
+  "cli.config.label.show_thinking": "Mostrar o raciocínio do modelo",
+  "cli.config.thinking.title": "Raciocínio do modelo",
+  "cli.config.thinking.explain": "Ligado: o que o modelo pensa antes de responder aparece em letra apagada enquanto ele pensa. Desligado: só a linha de trabalho aparece. Nos dois casos o raciocínio fica salvo na sessão e aparece no /history.",
+  "cli.config.thinking.on": "Ligado: mostrar o raciocínio em letra apagada",
+  "cli.config.thinking.off": "Desligado: só salvar na sessão",
+  "cli.config.thinking.now_on": "O raciocínio vai aparecer em letra apagada e ficar salvo na sessão.",
+  "cli.config.thinking.now_off": "O raciocínio não vai aparecer na tela; continua salvo na sessão e aparece no /history.",
+  "cli.history.thinking": "(pensando) {text}"
 }

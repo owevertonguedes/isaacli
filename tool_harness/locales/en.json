@@ -685,5 +685,13 @@
   "model.table.installed": "ON DISK",
   "model.table.installed_yes": "yes",
   "model.table.installed_no": "no",
-  "model.table.origin": "SOURCE"
+  "model.table.origin": "SOURCE",
+  "cli.config.label.show_thinking": "Show the model's reasoning",
+  "cli.config.thinking.title": "Model reasoning",
+  "cli.config.thinking.explain": "On: what the model thinks before answering is printed dimmed while it thinks. Off: only the working line shows. Either way the reasoning is saved in the session and shown by /history.",
+  "cli.config.thinking.on": "On: print the reasoning dimmed",
+  "cli.config.thinking.off": "Off: only save it in the session",
+  "cli.config.thinking.now_on": "The reasoning will be printed dimmed and saved in the session.",
+  "cli.config.thinking.now_off": "The reasoning will not be printed; it is still saved in the session and shown by /history.",
+  "cli.history.thinking": "(thinking) {text}"
 }

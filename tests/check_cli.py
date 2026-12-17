@@ -1525,6 +1525,8 @@ resume_events = [
      "cmd": "cat a.txt", "decision": "once"},
     {"type": "tool_result", "workspace": str(sub), "model": "resume-model",
      "name": "read_file", "result": "content"},
+    {"type": "thinking", "workspace": str(sub), "model": "resume-model",
+     "content": "The file says content, so I report that."},
     {"type": "assistant_final", "workspace": str(sub), "model": "resume-model",
      "content": "The file contains content."},
 ]
@@ -1536,8 +1538,11 @@ check(resumed["model"] == "resume-model" and resumed["workspace"] == sub,
 check(any(m.get("role") == "tool" and m.get("content") == "content"
           for m in resumed["history"]), "--resume rebuilds messages and tools")
 check([role for role, _ in resumed["transcript"]] == [
-    "user", "tool_start", "permission", "tool_result", "assistant"
+    "user", "tool_start", "permission", "tool_result", "thinking", "assistant"
 ], "--resume prepares the visible conversation including tools and permissions")
+check(not any("so I report that" in str(m.get("content"))
+              for m in resumed["history"]),
+      "the saved reasoning is shown again but never sent back to the model")
 
 # "Recoverable" is a claim about a file on disk, so it is checked against the
 # file: a conversation is compacted in memory and then rebuilt from its log,
@@ -2210,7 +2215,7 @@ check(handled and dispatched == [True],
 
 # A number nobody chose must not be presented as a choice. This is the whole
 # reason the origin column exists.
-rows, _ = run_config([4])
+rows, _ = run_config([5])
 check(any("8192" in option or "8K" in option for option in rows[0][1])
       and any(Translator("en").t("cli.config.origin.hand") in option
               for option in rows[0][1]),
@@ -2218,11 +2223,11 @@ check(any("8192" in option or "8K" in option for option in rows[0][1])
 
 # Set it from the screen: 16384 is index 2 of WINDOW_CHOICES. The row that comes
 # back has to stop calling it a hand edit, because now it is not one.
-rows, _ = run_config([1, 2, 4])
+rows, _ = run_config([1, 2, 5])
 saved = config.load(config_home)["profiles"]["local"]
 check(saved.get("num_ctx") == 16_384 and drive.num_ctx == 16_384,
       f"the window chosen on the screen is what the profile and the session hold: {saved}")
-rows, _ = run_config([4])
+rows, _ = run_config([5])
 check(any(Translator("en").t("cli.config.origin.chosen") in option
           for option in rows[0][1])
       and not any(Translator("en").t("cli.config.origin.hand") in option
@@ -2234,9 +2239,9 @@ check(any(Translator("en").t("cli.config.origin.chosen") in option
 # honest row is that whatever that script passed is what holds. Clearing also
 # has to forget that a screen was ever involved, otherwise the next hand edit
 # would inherit the word "chosen".
-rows, _ = run_config([1, len(cli_config.WINDOW_CHOICES), 4])
+rows, _ = run_config([1, len(cli_config.WINDOW_CHOICES), 5])
 saved = config.load(config_home)["profiles"]["local"]
-rows, _ = run_config([4])
+rows, _ = run_config([5])
 check(saved.get("num_ctx") is None and drive.num_ctx is None
       and "num_ctx" not in (saved.get("chosen_in_isaacli") or []),
       f"clearing the window clears the record that a screen set it: {saved}")
@@ -2245,19 +2250,19 @@ check(any(Translator("en").t("cli.config.origin.inherited") in option
       f"with no window saved the row says the server's own window holds: {rows[0][1]}")
 
 # Temperature, the third setting that had no screen at all.
-rows, _ = run_config([2, 1, 4])
+rows, _ = run_config([2, 1, 5])
 saved = config.load(config_home)["profiles"]["local"]
 check(saved.get("temperature") == 0.2 and drive.temperature == 0.2,
       f"the temperature chosen on the screen reaches the profile: {saved}")
 
 # Output is automatic unless the user chooses a ceiling. The value has to move
 # from the screen to both the saved profile and the live request path.
-rows, _ = run_config([3, 3, 4])
+rows, _ = run_config([3, 3, 5])
 saved = config.load(config_home)["profiles"]["local"]
 check(saved.get("max_output_tokens") == 8192
       and drive.max_output_tokens == 8192,
       f"the manual output ceiling reaches the profile and session: {saved}")
-rows, _ = run_config([3, len(cli_config.OUTPUT_TOKEN_CHOICES), 4])
+rows, _ = run_config([3, len(cli_config.OUTPUT_TOKEN_CHOICES), 5])
 saved = config.load(config_home)["profiles"]["local"]
 check("max_output_tokens" not in saved and drive.max_output_tokens is None,
       f"automatic output removes the request ceiling: {saved}")
@@ -2278,11 +2283,11 @@ def oversized():
     ]
 
 
-run_config([0, 1, 4])          # context management -> off
+run_config([0, 1, 5])          # context management -> off
 off_messages = oversized()
 off_summaries = agent.fit_to_context(off_messages, 8192,
                                      manage=drive.manage_context)
-run_config([0, 0, 4])          # context management -> on
+run_config([0, 0, 5])          # context management -> on
 on_messages = oversized()
 on_summaries = agent.fit_to_context(on_messages, 8192,
                                     manage=drive.manage_context)
@@ -2300,17 +2305,35 @@ check(config.load(config_home).get("context_management") is True,
 # Asserted in Portuguese so a screen that quietly reverts to English fails here.
 app.set_language("pt-BR")
 try:
-    rows, printed = run_config([0, 1, 4])
+    rows, printed = run_config([0, 1, 5])
     toggle_title = rows[1][0]
 finally:
     app.set_language("en")
-run_config([0, 0, 4])
+run_config([0, 0, 5])
 portuguese = Translator("pt-BR")
 check(portuguese.t("cli.config.context.explain") in toggle_title,
       "the screen that offers to switch context management off explains, in "
       "the session's language, that off means failing out loud")
 check(portuguese.t("cli.config.context.now_off") in printed,
       "switching it off says so again on the way back to the conversation")
+
+# Reasoning: printed dimmed when on, never printed when off, saved either way.
+for shown in (True, False):
+    run_config([4, 0 if shown else 1, 5])
+    check(drive.show_thinking is shown
+          and config.load(config_home).get("show_thinking") is shown,
+          f"the reasoning setting is what the screen chose ({shown})")
+    with redirect_stdout(io.StringIO()) as out:
+        drive._thinking(f"plan {shown}")
+        drive._close_thinking()
+    check((f"plan {shown}" in out.getvalue()) is shown,
+          f"the reasoning is printed only when the setting is on ({shown})")
+    saved_events = [json.loads(line) for line in
+                    drive.session_path.read_text().splitlines()]
+    check(any(e.get("type") == "thinking" and e.get("content") == f"plan {shown}"
+              for e in saved_events),
+          f"the reasoning is saved in the session either way ({shown})")
+run_config([4, 0, 5])
 
 # Ctrl+C is an answer to a menu, not an escape from the session. The previous
 # version of a screen written inside an except block let it travel past the

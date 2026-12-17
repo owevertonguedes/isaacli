@@ -175,6 +175,13 @@ class ConfigMixin:
                 value=(str(output_tokens) if output_tokens is not None
                        else t("cli.config.value.automatic")),
                 origin=t(_origin(item, "max_output_tokens")))),
+            (self._config_show_thinking, t(
+                "cli.config.row",
+                label=t("cli.config.label.show_thinking"),
+                value=t("cli.config.value.on" if self.show_thinking
+                        else "cli.config.value.off"),
+                origin=t(ORIGIN_CHOSEN if "show_thinking" in data
+                         else ORIGIN_DEFAULT))),
         ]
 
     def _config_output_tokens(self, data, name, item):
@@ -212,6 +219,18 @@ class ConfigMixin:
         # interruption", it is "let the request fail with its cause on screen".
         return t("cli.config.context.now_on" if self.manage_context
                  else "cli.config.context.now_off")
+
+    def _config_show_thinking(self, data, _name, _item):
+        options = [t("cli.config.thinking.on"), t("cli.config.thinking.off")]
+        index = _menu(t("cli.config.thinking.title"),
+                      t("cli.config.thinking.explain"), options,
+                      initial=0 if self.show_thinking else 1)
+        self.show_thinking = index == 0
+        data["show_thinking"] = self.show_thinking
+        config.save(data, self.config_file)
+        self._log("meta", event="show_thinking", value=self.show_thinking)
+        return t("cli.config.thinking.now_on" if self.show_thinking
+                 else "cli.config.thinking.now_off")
 
     def _config_window(self, data, name, item):
         if not item:

@@ -237,6 +237,11 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         # silence: it means the numbers are said and the endpoint's own refusal
         # is what happens next, with its cause already on screen.
         self.manage_context = data.get("context_management", True) is not False
+        # The reasoning is always kept in the session file; this only decides
+        # whether it is also printed, dimmed, while the model thinks.
+        self.show_thinking = data.get("show_thinking", True) is not False
+        self._thought_buffer = []
+        self._thinking_printed = False
         self.tr = set_language(language)
         self.provider = provider or {"provider": "ollama"}
         # The Kaggle profile whose kernel this run is responsible for ending.
@@ -414,7 +419,29 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         say(t("cli.context.compacted", count=len(summaries)))
         say(t("cli.context.recoverable", command=_resume_command(self.session_id)))
 
+    def _thinking(self, chunk):
+        if not chunk:
+            return
+        self._thought_buffer.append(chunk)
+        if not self.show_thinking:
+            return
+        if self._working_visible:
+            print("\r\033[2K", end="", flush=True)
+            self._working_visible = False
+        print(_color(_terminal_safe_text(chunk), "dim"), end="", flush=True)
+        self._thinking_printed = True
+
+    def _close_thinking(self):
+        """End the printed reasoning on its own line and keep its text."""
+        if self._thinking_printed:
+            print(flush=True)
+            self._thinking_printed = False
+        if self._thought_buffer:
+            self._log("thinking", content="".join(self._thought_buffer))
+            self._thought_buffer = []
+
     def _show_working(self):
+        self._close_thinking()
         continuing = self._working_visible
         if continuing:
             print("\r\033[2K", end="", flush=True)
@@ -436,6 +463,7 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         self._working_visible = True
 
     def _flush_tokens(self):
+        self._close_thinking()
         if not self._token_buffer:
             return False
         text = "".join(self._token_buffer)
@@ -682,6 +710,7 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
                     on_tool_before=self._tool_before,
                     on_tool=self._tool_after,
                     on_working=self._show_working,
+                    on_thinking=self._thinking,
                     history=self.history,
                     thinking=self.thinking,
                     num_ctx=self.num_ctx,
@@ -818,7 +847,10 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             if omitted:
                 say(_color(t("cli.history.resumed_omitted", count=omitted), "dim"))
             for role, content in items:
-                if role in ("user", "assistant"):
+                if role == "thinking":
+                    text = content if len(content) <= 2000 else content[:2000] + "…"
+                    print("\n" + _color(_terminal_safe_text(text), "dim"))
+                elif role in ("user", "assistant"):
                     text = content if len(content) <= 2000 else content[:2000] + "…"
                     label = "❯" if role == "user" else "isaac:"
                     color = "prompt" if role == "user" else "assistant"

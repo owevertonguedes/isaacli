@@ -143,6 +143,26 @@ assert cut_msg["content"] == "" and cut_msg.get("_finish_reason") == "length", c
 assert cut_result.get("cut_off") is True and not cut_result.get("final"), cut_result
 print("AGENT CUT OFF OK: finish_reason length reaches the turn result")
 
+# The reasoning reaches whoever asked for it and stays out of the answer.
+original = agent.urllib.request.urlopen
+thoughts, answer = [], []
+try:
+    agent.urllib.request.urlopen = lambda req, timeout=0: Response(
+        b'data: {"choices":[{"delta":{"reasoning_content":"Let me "}}]}\n\n'
+        b'data: {"choices":[{"delta":{"reasoning_content":"think."}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"Done."}}]}\n\n'
+        b'data: [DONE]\n\n'
+    )
+    thought_msg = agent.call_stream_api(
+        "m", [{"role": "user", "content": "hi"}], api_key="k",
+        base_url="https://api.example.test/v1", on_token=answer.append,
+        on_thinking=thoughts.append)
+finally:
+    agent.urllib.request.urlopen = original
+assert "".join(thoughts) == "Let me think.", thoughts
+assert thought_msg["content"] == "Done." and answer == ["Done."], (thought_msg, answer)
+print("AGENT THINKING OK: reasoning_content reaches on_thinking, not the answer")
+
 api_capture.clear()
 original = agent.urllib.request.urlopen
 try:

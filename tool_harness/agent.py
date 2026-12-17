@@ -571,7 +571,7 @@ def call_api(model, messages, use_tools=True, temperature=0.0,
 def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                     on_token=None, tools_schema=None, thinking=None,
                     api_key=None, base_url=None, on_progress=None, seed=None,
-                    max_output_tokens=None):
+                    max_output_tokens=None, on_thinking=None):
     if not base_url:
         raise RuntimeError("API endpoint missing; use /setup")
     if not api_key and not config.is_local_endpoint(base_url):
@@ -629,6 +629,14 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                 continue
             delta = choices[0].get("delta") or {}
             finish_reason = choices[0].get("finish_reason") or finish_reason
+            # llama.cpp names the reasoning stream reasoning_content; some
+            # OpenAI-compatible servers call it reasoning.
+            thought = delta.get("reasoning_content") or delta.get("reasoning")
+            if isinstance(thought, str) and thought:
+                if on_progress:
+                    on_progress(thought)
+                if on_thinking:
+                    on_thinking(thought)
             chunk = delta.get("content")
             if chunk:
                 content.append(chunk)
@@ -736,8 +744,6 @@ def call_stream(model, messages, use_tools=True, temperature=0.0, on_token=None,
                 if on_progress:
                     on_progress(thought)
                 if on_thinking:
-                    # Normally the reasoning stays hidden and only serves to
-                    # update the indicator while there is no visible text yet.
                     on_thinking(thought)
             chunk = delta.get("content")
             if chunk:
@@ -1122,7 +1128,7 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
                     api_key=(provider or {}).get("api_key"),
                     base_url=(provider or {}).get("base_url"),
                     on_progress=on_progress, temperature=temperature, seed=seed,
-                    **output_kw)
+                    on_thinking=on_thinking, **output_kw)
             if provider_kind == "openai_compatible":
                 return call_api(
                     model, msgs, use_tools=use_tools, tools_schema=schema,

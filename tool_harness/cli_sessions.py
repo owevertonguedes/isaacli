@@ -228,6 +228,10 @@ def _load_session(session_id):
                 "result": result,
             }))
             pending_tool = None
+        elif kind == "thinking" and isinstance(event.get("content"), str):
+            # Shown again, never sent back: the model's next request carries
+            # only what it answered, as it did when this was live.
+            transcript.append(("thinking", event["content"]))
         elif kind == "assistant_final" and isinstance(event.get("content"), str):
             history.append({"role": "assistant", "content": event["content"]})
             if event["content"]:
@@ -313,6 +317,8 @@ class SessionsMixin:
                 lines.extend(["", f"❯ {content}"])
             elif role == "assistant":
                 lines.extend(["", f"isaac: {content}"])
+            elif role == "thinking":
+                lines.extend(["", t("cli.history.thinking", text=content)])
             elif role == "tool_start":
                 name = content.get("name") or "unknown"
                 if name == "run_command":
