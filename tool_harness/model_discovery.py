@@ -279,6 +279,13 @@ def _select_gguf(files, selector=None):
                    if normalized in re.sub(r"[^a-z0-9]", "", name.casefold())]
         if len(matches) == 1:
             return matches[0]
+        # A file in a subfolder is a variant of the one at the top: JetBrains
+        # publishes Mellum2.1's Q4_K_M at the root and an MTP-grafted Q4_K_M
+        # under mtp/. Asking for the precision means the plain one; a variant
+        # is still reachable by its exact path.
+        top_level = [name for name in matches if "/" not in name]
+        if len(top_level) == 1:
+            return top_level[0]
         if not matches:
             raise DiscoveryError(text(
                 "model.discovery.error.no_match", selector=selector,

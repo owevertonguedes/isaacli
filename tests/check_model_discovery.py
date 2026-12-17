@@ -699,6 +699,17 @@ check(local_order("fix_bug") != local_order("build_new")
       and local_order("build_new")[-1] == "hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
       and local_order("explain_code") != local_order("fix_bug"),
       "reading code selects a different local order than fixing or building does")
+check(model_discovery._select_gguf(
+          ["Mellum-Q4_K_M.gguf", "mtp/Mellum-MTP-Q4_K_M.gguf"], "Q4_K_M")
+      == "Mellum-Q4_K_M.gguf",
+      "a precision matching a root file and a subfolder variant picks the root file")
+try:
+    model_discovery._select_gguf(["a/X-Q4_K_M.gguf", "b/X-Q4_K_M.gguf"], "Q4_K_M")
+    two_variants = None
+except model_discovery.DiscoveryError as error:
+    two_variants = str(error)
+check(two_variants is not None,
+      "two subfolder variants and no root file are still refused as ambiguous")
 ranked = model_discovery.order_for_task(local_catalog, "fix_bug")
 check(next(iter(ranked[0]["scores"])) == "aa_terminal_bench"
       and "Terminal-Bench 9.6" in model_discovery.ranking_cell(ranked[0])
