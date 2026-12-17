@@ -288,8 +288,18 @@ for attempt in [
 ]:
     check(denied(execution.run_command(attempt)),
           f"mutating/sensitive gh does not run unasked: {attempt!r}")
-gh_line = execution.build_bwrap(["gh", "issue", "view"], root, network=True)
-check("--share-net" in gh_line and "GH_CONFIG_DIR" in gh_line,
+# The configuration is a fixture, not the host's: a machine where gh was never
+# logged in has no ~/.config/gh, and this used to fail there for that alone.
+gh_config_host = execution.GH_CONFIG_HOST
+fake_gh_config = Path(tempfile.mkdtemp(prefix="isaacli-gh-config-"))
+try:
+    execution.GH_CONFIG_HOST = fake_gh_config
+    gh_line = execution.build_bwrap(["gh", "issue", "view"], root, network=True)
+finally:
+    execution.GH_CONFIG_HOST = gh_config_host
+    shutil.rmtree(fake_gh_config, ignore_errors=True)
+check("--share-net" in gh_line and "GH_CONFIG_DIR" in gh_line
+      and str(fake_gh_config) in gh_line,
       "read-only gh gets the network and an isolated configuration")
 check("SSH_AUTH_SOCK" not in gh_line,
       "gh does not get the SSH socket it does not need")
