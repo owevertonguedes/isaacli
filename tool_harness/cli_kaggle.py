@@ -2197,7 +2197,10 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
                     process.kill()
         state = _kernel_state(executable, slug, run_fn, env)
         if state == "RUNNING":
-            # Read between reopenings, so it is late by at most one of them.
+            # Only read when the stream ends, which a running kernel's stream
+            # mostly does not, so this is often absent or late. The kernel's
+            # own `script_started` stamp is the precise one; this is the
+            # client's side of it when it exists.
             timing.setdefault("running_seen", round(time.time(), 1))
         if state in TERMINAL_STATES:
             timing["ended_state"] = state
