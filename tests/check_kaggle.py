@@ -4973,6 +4973,71 @@ check(not _hybrid_shape,
       f"every hybrid entry says both how many layers cache and what the rest "
       f"hold: {_hybrid_shape}")
 
+# A looped model widens its layer count to its cache slots before llama.cpp
+# spreads layers over the cards, so the even split put every weight of
+# Inkling-2-Mini on the first T4 and the launch of 2026-12-17 died allocating
+# 14891 MiB there. This replays llama.cpp's assignment (load_tensors at b13171:
+# cumulative shares as float, a layer goes to the first card whose share is
+# above layer / positions) on what the kernel is given, and asks where each
+# physical block lands.
+import struct as _struct
+
+
+def _f32(value):
+    return _struct.unpack("f", _struct.pack("f", value))[0]
+
+
+def _llama_cards(split, positions, count):
+    weights = ([float(part) for part in split.split(",")] if split
+               else [1.0] * count)
+    total, cumulative = 0.0, []
+    for weight in weights:
+        total = _f32(total + weight)
+        cumulative.append(total)
+    shares = [_f32(part / total) for part in cumulative]
+    cards = []
+    for layer in range(positions):
+        point = _f32(float(layer) / positions)
+        cards.append(next((card for card, share in enumerate(shares)
+                           if share > point), count - 1))
+    return cards
+
+
+_looped = {
+    "repo": "unsloth/Inkling-2-Mini-GGUF", "file": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+    "alias": "inkling", "machine_shape": "NvidiaTeslaT4", "cuda_arch": "75",
+    "gpu_count": 2, "model_bytes": 16610544608, "kv_bytes": 536870912,
+    "n_layers": 8, "n_kv_heads": 8, "head_dim": 128, "block_count": 24,
+    "layer_visits": 2.0,
+}
+_split = cli_kaggle._tensor_split(_looped)
+_cards = _llama_cards(_split, 48 + 1, 2)
+check(cli_kaggle._needs_every_gpu(_looped)
+      and _cards[:24].count(0) == 12 and _cards[:24].count(1) == 12
+      and set(_cards[24:]) == {1},
+      f"a looped model's 24 weighted blocks split 12/12 over two cards, "
+      f"cache-only slots on the last: split {_split!r}, blocks on card 0 "
+      f"{_cards[:24].count(0)}")
+_even = _llama_cards("", 48 + 1, 2)
+check(_even[:24].count(0) == 24,
+      f"without the split llama.cpp's rule puts every block on card 0, which is "
+      f"the failure this guards: {_even[:24].count(0)} of 24")
+_flat = dict(_looped, layer_visits=1.0, block_count=64)
+check(cli_kaggle._tensor_split(_flat) == ""
+      and cli_kaggle._tensor_split(dict(_looped, machine_shape="NvidiaTeslaP100")) == "",
+      "a model that is not looped, or one card, gets no tensor split")
+with tempfile.TemporaryDirectory() as _loop_folder:
+    cli_kaggle._render_kernel(Path(_loop_folder), "owner/isaacli-gpu-loop",
+                              _looped, "key", dataset_sources=[])
+    _loop_kernel = (Path(_loop_folder) / "isaacli-gpu-loop.py").read_text(encoding="utf-8")
+    cli_kaggle._render_kernel(Path(_loop_folder), "owner/isaacli-gpu-flat",
+                              _flat, "key", dataset_sources=[])
+    _flat_kernel = (Path(_loop_folder) / "isaacli-gpu-flat.py").read_text(encoding="utf-8")
+check(f'TENSOR_SPLIT = "{_split}"' in _loop_kernel
+      and '"--tensor-split", TENSOR_SPLIT' in _loop_kernel
+      and 'TENSOR_SPLIT = ""' in _flat_kernel,
+      "the looped kernel passes its tensor split to llama-server, a flat one passes none")
+
 if failures:
     print(f"\n{len(failures)} check(s) failed")
     raise SystemExit(1)

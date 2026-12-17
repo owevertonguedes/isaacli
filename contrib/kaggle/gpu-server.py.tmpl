@@ -48,6 +48,8 @@ RUNTIME_NAME = f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}-{RUNTIME_REVISION}"
 MACHINE_SHAPE = "__MACHINE_SHAPE__"
 GPU_COUNT = __GPU_COUNT__
 SPLIT_MODE = "__SPLIT_MODE__"
+# Empty unless the model is looped: see _tensor_split in cli_kaggle.py.
+TENSOR_SPLIT = "__TENSOR_SPLIT__"
 CONTEXT = __CONTEXT__
 # llama-server's own log level, and 3 is the level it picks for itself. It is a
 # parameter because of what level 4 turns out to contain, measured 2026-09-08 on
@@ -260,6 +262,8 @@ if GPU_COUNT > 1:
     # at a time, one card computes while the other waits. It is asked for only
     # when the weights plus cache do not fit on a single card.
     server_command.extend(["--split-mode", SPLIT_MODE])
+    if TENSOR_SPLIT:
+        server_command.extend(["--tensor-split", TENSOR_SPLIT])
 stage("starting llama-server, which reads the whole weight before it answers")
 # The two figures the client used to decide this context, so the log carries
 # everything the subtraction needs without having to look anything up.

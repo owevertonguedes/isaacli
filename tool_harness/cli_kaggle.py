@@ -1252,6 +1252,40 @@ def _needs_every_gpu(model):
         overhead_mb=accelerator["overhead_mb"] // count)
 
 
+def _tensor_split(model):
+    """`--tensor-split` for a looped model split across cards, or "".
+
+    llama.cpp spreads layers over the cards by position, and a looped model
+    (Inkling-2-Mini, `inkling2_loop`) widens its layer count to its cache slots
+    before that happens: 24 blocks become 48 slots in
+    src/models/inkling2-loop.cpp at b13171. Only the first 24 positions hold
+    weights, and the even split by free memory put all of them on the first
+    card: the T4 x2 launch of 2026-12-17 died allocating 14891 MiB on device 0
+    with device 1 nearly empty. Weighting the split by positions puts the cut in
+    the middle of the physical blocks, and every slot past them, which holds
+    only cache, lands on the last card.
+
+    The weights count positions as llama.cpp does: the slots plus the output
+    layer, a layer going to the first card whose cumulative share is above
+    `layer / positions`. Tied to LLAMA_CPP_BUILD: a build that spreads by
+    physical block would need no split at all.
+    """
+    accelerator = ACCELERATORS.get(model.get("machine_shape"))
+    count = accelerator["gpu_count"] if accelerator else 0
+    blocks = model.get("block_count")
+    visits = model.get("layer_visits") or 1.0
+    if (count < 2 or not isinstance(blocks, int) or isinstance(blocks, bool)
+            or blocks < count or not isinstance(visits, (int, float))):
+        return ""
+    slots = round(blocks * visits)
+    if slots <= blocks:
+        return ""
+    positions = slots + 1
+    cuts = [round(blocks * card / count) for card in range(1, count)]
+    edges = [0] + cuts + [positions]
+    return ",".join(str(edges[card + 1] - edges[card]) for card in range(count))
+
+
 # Every marker below lands inside a bare double-quoted Python literal in a file
 # Kaggle runs on the user's own account, so a value carrying a quote, a
 # backslash or a newline stops being data and becomes code. The repository name
@@ -1276,6 +1310,7 @@ KERNEL_VALUE_PATTERNS = {
     "__MACHINE_SHAPE__": re.compile(r"[A-Za-z0-9]+"),
     "__GPU_COUNT__": re.compile(r"[0-9]+"),
     "__SPLIT_MODE__": re.compile(r"[a-z]+"),
+    "__TENSOR_SPLIT__": re.compile(r"[0-9]+(,[0-9]+)+"),
     "__CONTEXT__": re.compile(r"[0-9]+"),
     "__SERVER_VERBOSITY__": re.compile(r"[0-9]+"),
     "__SESSION_SECONDS__": re.compile(r"[0-9]+"),
@@ -1557,6 +1592,7 @@ def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
         "__MACHINE_SHAPE__": model.get("machine_shape", ""),
         "__GPU_COUNT__": str(model.get("gpu_count", 0)),
         "__SPLIT_MODE__": "layer" if _needs_every_gpu(model) else "none",
+        "__TENSOR_SPLIT__": _tensor_split(model) if _needs_every_gpu(model) else "",
         "__CONTEXT__": str(_kernel_context(model)),
         "__SERVER_VERBOSITY__": str(_server_verbosity()),
     }
