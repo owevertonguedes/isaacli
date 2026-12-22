@@ -593,9 +593,8 @@ try:
         aliases = ("llama.cpp", "llama-server", "llama server", "llamacpp")
         wearing = [option for option in bare_options
                    if sum(alias in option.casefold() for alias in aliases)]
-        check(not wearing,
-              f"and no entry names the local engine in the jargon of its build "
-              f"({wearing})")
+        check(len(wearing) == 1 and wearing[0].startswith("llama.cpp"),
+              f"and llama.cpp is listed once, under its own name ({wearing})")
 
     # A llama.cpp profile speaks the OpenAI protocol, so it lands in the same
     # config section as a remote endpoint. Offered as one, /model would try to
