@@ -74,6 +74,24 @@ def _usage(data):
     }
 
 
+def _usage_openai(data):
+    """Token counts of an OpenAI-compatible reply, timed when the server says.
+
+    llama.cpp adds `timings` beside `usage`. Without its generation time the
+    rate on screen was divided by the whole turn, prompt reading included, and
+    a model writing at 48 tok/s was shown at 28.
+    """
+    usage = data.get("usage") or {}
+    timings = data.get("timings")
+    milliseconds = timings.get("predicted_ms") if isinstance(timings, dict) else 0
+    return {
+        "prompt_eval_count": int(usage.get("prompt_tokens") or 0),
+        "eval_count": int(usage.get("completion_tokens") or 0),
+        "total_duration": 0,
+        "eval_duration": int(float(milliseconds or 0) * 1_000_000),
+    }
+
+
 def _add_usage(total, item):
     for key in ("prompt_eval_count", "eval_count", "total_duration", "eval_duration"):
         total[key] = total.get(key, 0) + int((item or {}).get(key) or 0)
@@ -560,9 +578,7 @@ def call_api(model, messages, use_tools=True, temperature=0.0,
     msg = _normalize_msg(data["choices"][0]["message"])
     usage = data.get("usage") or {}
     _remember_rate_limit_usage(payload, base_url, usage)
-    msg["_usage"] = {"prompt_eval_count": int(usage.get("prompt_tokens") or 0),
-                     "eval_count": int(usage.get("completion_tokens") or 0),
-                     "total_duration": 0}
+    msg["_usage"] = _usage_openai(data)
     msg["_thinking_rejected"] = thinking_rejected
     msg["_finish_reason"] = data["choices"][0].get("finish_reason")
     return msg
@@ -619,11 +635,8 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                 data = json.loads(text)
             except json.JSONDecodeError:
                 continue
-            reported = data.get("usage") or {}
-            if reported:
-                usage = {"prompt_eval_count": int(reported.get("prompt_tokens") or 0),
-                         "eval_count": int(reported.get("completion_tokens") or 0),
-                         "total_duration": 0}
+            if data.get("usage"):
+                usage = _usage_openai(data)
             choices = data.get("choices") or []
             if not choices:
                 continue

@@ -90,7 +90,8 @@ def urlopen_sse(req, timeout=0):
     api_capture["payload"] = json.loads(req.data.decode())
     return Response(
         b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
-        b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2}}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2},'
+        b'"timings":{"prompt_ms":900.0,"predicted_ms":562.5}}\n\n'
         b'data: [DONE]\n\n'
     )
 
@@ -114,6 +115,10 @@ assert api_capture["payload"]["temperature"] == 0.7
 assert api_capture["payload"]["seed"] == 21001
 assert msg["content"] == "Hello" and tokens == ["Hello"]
 assert msg["_usage"]["prompt_eval_count"] == 12
+assert msg["_usage"]["eval_duration"] == 562_500_000, (
+    "the rate uses llama.cpp's own generation time, without the prompt")
+assert agent._usage_openai({"usage": {"completion_tokens": 2}})["eval_duration"] == 0, (
+    "a server that reports no timing leaves the rate marked as approximate")
 print("AGENT API OK: OpenAI-compatible endpoint, streaming and tools are configurable")
 
 # A reasoning model can spend the whole window thinking: llama-server streams
