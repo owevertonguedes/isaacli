@@ -595,6 +595,8 @@
   "model.discovery.measured_line": "Medido nesta máquina em {date}: {humaneval} no HumanEval, {tps} tok/s numa {gpu}{tools}. Relatório completo: {report}",
   "model.origin.measured": "medido aqui",
   "cli.context.nothing_to_compact": "Os resultados desta conversa não podem ser reduzidos. A janela já é ocupada pelo prompt do sistema, pelas definições de ferramenta e pelo {instructions} deste workspace. Aumente o contexto com /config ou diminua esse arquivo.",
+  "cli.pydeps.installing": "Falta neste Python a biblioteca do menu / (acontece quando o sistema é atualizado). Instalando...",
+  "cli.pydeps.failed": "O menu / está desligado porque a biblioteca dele não pôde ser instalada: {error}. Digite /help para ver os comandos.",
   "engine.llamacpp.found": "llama.cpp · roda neste computador",
   "engine.llamacpp.install": "llama.cpp · instalar e rodar modelos aqui",
   "engine.ollama.found": "Ollama · {count} modelo(s) já baixado(s)",

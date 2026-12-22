@@ -595,6 +595,8 @@
   "model.discovery.measured_line": "Measured on this machine on {date}: {humaneval} on HumanEval, {tps} tok/s on {gpu}{tools}. Full report: {report}",
   "model.origin.measured": "measured here",
   "cli.context.nothing_to_compact": "This conversation's results cannot be reduced. The window is already occupied by the system prompt, tool definitions and this workspace's {instructions}. Raise the context with /config or shrink that file.",
+  "cli.pydeps.installing": "The library behind the / menu is missing from this Python (a system upgrade does that). Installing it...",
+  "cli.pydeps.failed": "The / menu is off because its library could not be installed: {error}. Type /help to see the commands.",
   "engine.llamacpp.found": "llama.cpp · runs on this computer",
   "engine.llamacpp.install": "llama.cpp · install it and run models here",
   "engine.ollama.found": "Ollama · {count} model(s) already downloaded",

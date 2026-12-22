@@ -22,6 +22,14 @@ import time
 import urllib.error
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import pydeps
+
+pydeps.activate()
+
 try:
     from prompt_toolkit.formatted_text import FormattedText
     from prompt_toolkit.key_binding import KeyBindings
@@ -31,10 +39,6 @@ except ImportError:  # pragma: no cover - optional dependency
     CompleteStyle = None
     FormattedText = None
     KeyBindings = None
-
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
 
 import agent
 import config
@@ -1023,6 +1027,21 @@ def _print_commands_help(usage_message):
     print(_commands_epilog())
 
 
+def _ensure_command_menu(install_fn=pydeps.install, restart_fn=pydeps.restart):
+    """Put back the library behind the `/` menu when this Python lacks it."""
+    if PromptSession is not None or not terminal_ui.interactive():
+        return
+    if os.environ.get(pydeps.RESTARTED):
+        say(t("cli.pydeps.failed", error="prompt_toolkit"))
+        return
+    say(t("cli.pydeps.installing"))
+    error = install_fn()
+    if error is not None:
+        say(t("cli.pydeps.failed", error=error))
+        return
+    restart_fn()
+
+
 def main(argv=None):
     _install_signals()
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -1189,6 +1208,8 @@ def main(argv=None):
             purge=purge_requested or ollama_purge_requested or kaggle_purge_requested
             or llamacpp_purge_requested,
         )
+    if not args.request:
+        _ensure_command_menu()
     _profile_name, default_profile = config.profile(config_data)
     needs_setup = (
         setup_requested

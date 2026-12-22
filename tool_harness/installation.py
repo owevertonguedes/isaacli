@@ -12,6 +12,7 @@ from pathlib import Path
 import config
 import debug
 import local_models
+import pydeps
 import units
 from cli_i18n import t
 from cli_presentation import say
@@ -78,6 +79,7 @@ def uninstall_launcher(
         # so they go. Removing a link never touches what it points at, which is
         # the whole reason reuse was built out of links.
         local_models.linked_dir(),
+        pydeps.directory(),
     ]
     purge_dirs.extend([
         Path(config_dir) if config_dir is not None else config.config_path().parent,

@@ -306,6 +306,34 @@ if app.PromptSession is not None:
           "the menu replaces the query with the selected command when completing")
 
 
+def menu_repair(error, restarted=False, present=False):
+    """What opening isaacli does about the menu library, and what it says."""
+    calls = []
+    environment = {app.pydeps.RESTARTED: "1"} if restarted else {}
+    output = io.StringIO()
+    with (patch.object(app, "PromptSession", object() if present else None),
+          patch.object(terminal_ui, "interactive", lambda *_a: True),
+          patch.dict(os.environ, environment), redirect_stdout(output)):
+        app._ensure_command_menu(
+            install_fn=lambda: calls.append("install") or error,
+            restart_fn=lambda: calls.append("restart"))
+    return calls, output.getvalue()
+
+
+check(menu_repair(None)[0] == ["install", "restart"],
+      "a missing menu library is installed and the program restarts")
+repair_calls, repair_text = menu_repair("no network")
+check(repair_calls == ["install"] and "no network" in repair_text,
+      "a failed install says why and goes on without restarting")
+repair_calls, repair_text = menu_repair(None, restarted=True)
+check(repair_calls == [] and "prompt_toolkit" in repair_text,
+      "a library still missing after the restart is reported, not retried")
+check(menu_repair(None, present=True) == ([], ""),
+      "nothing happens when the library is there")
+check(app.pydeps.install(run_fn=lambda *_a, **_k: subprocess.CompletedProcess(
+          [], 1, "", "noise\nERROR: plain reason")) == "ERROR: plain reason",
+      "the reason shown is pip's own last line")
+
 sub = root / "project"
 sub.mkdir()
 (sub / "AGENTS.md").write_text("project-one-rule", encoding="utf-8")

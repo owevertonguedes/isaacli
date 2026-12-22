@@ -219,8 +219,10 @@ snapshot. isaacli does not store a separate automatic copy in the JSONL session
 log, although model answers and tool results can repeat text from the file.
 
 Typing `/` on an empty prompt opens the command palette. Results filter while
-you type; arrow keys select and `Tab` inserts. When `prompt_toolkit` is not
-installed, GNU Readline `Tab` completion is the fallback. `Alt+Enter` inserts a
+you type; arrow keys select and `Tab` inserts. The palette
+needs `prompt_toolkit`; when this Python does not have it, isaacli installs a copy
+into its own data directory and restarts. If that fails it says so, and GNU
+Readline `Tab` completion is the fallback. `Alt+Enter` inserts a
 line break without sending the message.
 
 ## Permissions
