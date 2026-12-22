@@ -699,7 +699,11 @@ def _choose_quantization(model, input_fn, tr, urlopen_fn=urllib.request.urlopen,
     both 50 MB/s and 5.7 MB/s on the same day, so it is the difference between
     minutes and more than an hour of somebody's quota. The row that is already
     prepared says so, and is where the cursor starts.
+
+    A weight that lives in a named public dataset has no other precision there.
     """
+    if model.get("dataset_ref"):
+        return model
     try:
         if "files" not in model and model.get("repo") and model.get("file"):
             # A curated row carries the one file that was reviewed, not the

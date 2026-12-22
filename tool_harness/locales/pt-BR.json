@@ -219,6 +219,7 @@
   "cli.kaggle.assets.cost_download": "Sem o peso preparado, este lançamento baixa {size} GiB dentro do kernel de GPU antes da primeira resposta, e esse tempo é quota de GPU.",
   "cli.kaggle.assets.self_contained": "O que faltar será produzido dentro deste kernel de GPU.",
   "cli.kaggle.assets.available": "Asset privado preparado: {ref}. Remova com: kaggle datasets delete {ref}",
+  "cli.kaggle.assets.public": "Dataset público, de outra pessoa: {ref}.",
   "cli.kaggle.prepare.confirm": "Preparar os assets reutilizáveis uma vez sem quota de GPU? [s/N]: ",
   "cli.kaggle.prepare.nothing_missing": "Esta conta ({username}) já tem todos os assets reutilizáveis do modelo selecionado. Nada a preparar.",
   "cli.kaggle.prepare.plan": "Os assets ausentes serão construídos na conta {username}. Nada disso pede GPU nem gasta quota de GPU.",

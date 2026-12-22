@@ -690,7 +690,15 @@ def uninstall_managed_kaggle(remove_credentials=False, home_dir=None,
 
 
 def _run_capture(command, run_fn=subprocess.run, env=None):
-    return run_fn(command, check=False, capture_output=True, text=True, env=env)
+    result = run_fn(command, check=False, capture_output=True, text=True, env=env)
+    # The CLI announces its own newer version on stdout, ahead of the answer.
+    # Read as CSV, that line became the header and every table came back empty:
+    # no datasets, no running kernels, a weight of 0 bytes.
+    if "outdated `kaggle` version" in (getattr(result, "stdout", None) or ""):
+        result.stdout = "".join(
+            line for line in result.stdout.splitlines(keepends=True)
+            if "outdated `kaggle` version" not in line)
+    return result
 
 
 def _quota(executable, run_fn=subprocess.run, env=None):
@@ -1193,7 +1201,10 @@ def _asset_refs(username, model):
         model.get("alias"), _model_dataset_slug(model["alias"]))
     return {
         "binary": f"{username}/{binary_slug}",
-        "model": f"{username}/{model_slug}",
+        # Some weights are already published by somebody else, and a public
+        # dataset attaches to a kernel like one's own does. Its files are
+        # checked by name and size before anything is pushed.
+        "model": model.get("dataset_ref") or f"{username}/{model_slug}",
     }
 
 
@@ -1219,10 +1230,22 @@ def _dataset_refs(executable, run_fn=subprocess.run, env=None):
         page += 1
 
 
+def _asset_line(model, ref):
+    """Name an attached input, offering its removal only when it can be removed."""
+    if ref == model.get("dataset_ref"):
+        return t("cli.kaggle.assets.public", ref=ref)
+    return t("cli.kaggle.assets.available", ref=ref)
+
+
 def _available_asset_refs(executable, username, model, run_fn=subprocess.run,
                           env=None):
     expected = _asset_refs(username, model)
     existing = _dataset_refs(executable, run_fn, env)
+    if model.get("dataset_ref"):
+        # `--mine` never lists it. The check below is what answers whether it
+        # is still there, and it stops the launch when it is not: this program
+        # cannot rebuild a weight that is split over several files.
+        existing.add(model["dataset_ref"])
     available = {kind: ref for kind, ref in expected.items() if ref in existing}
     for kind, ref in available.items():
         _verify_asset_dataset(executable, ref, kind, model, run_fn, env)
@@ -1311,6 +1334,7 @@ KERNEL_VALUE_PATTERNS = {
     "__GPU_COUNT__": re.compile(r"[0-9]+"),
     "__SPLIT_MODE__": re.compile(r"[a-z]+"),
     "__TENSOR_SPLIT__": re.compile(r"[0-9]+(,[0-9]+)+"),
+    "__CPU_TENSORS__": re.compile(r"[a-z0-9_]+"),
     "__CONTEXT__": re.compile(r"[0-9]+"),
     "__SERVER_VERBOSITY__": re.compile(r"[0-9]+"),
     "__SESSION_SECONDS__": re.compile(r"[0-9]+"),
@@ -1593,6 +1617,7 @@ def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
         "__GPU_COUNT__": str(model.get("gpu_count", 0)),
         "__SPLIT_MODE__": "layer" if _needs_every_gpu(model) else "none",
         "__TENSOR_SPLIT__": _tensor_split(model) if _needs_every_gpu(model) else "",
+        "__CPU_TENSORS__": model.get("cpu_tensors", ""),
         "__CONTEXT__": str(_kernel_context(model)),
         "__SERVER_VERBOSITY__": str(_server_verbosity()),
     }
@@ -1859,11 +1884,16 @@ def _verify_asset_dataset(executable, ref, kind, model,
                           run_fn=subprocess.run, env=None):
     files = _dataset_files(executable, ref, run_fn, env)
     if kind == "model":
-        actual = files.get(dataset_file_name(model["file"]))
-        if actual != model["model_bytes"]:
-            raise RuntimeError(t(
-                "cli.kaggle.dataset.divergent", ref=ref,
-                expected=model["model_bytes"], actual=actual or 0))
+        # Name and size, not a hash. Kaggle lists no hash, and the
+        # one public weight in the catalogue was hashed inside a kernel on
+        # 2026-12-22: both parts are unsloth's own, at revision d49b0dd682.
+        for name, expected in {model["file"]: model["model_bytes"],
+                               **(model.get("companion_files") or {})}.items():
+            actual = files.get(dataset_file_name(name))
+            if actual != expected:
+                raise RuntimeError(t(
+                    "cli.kaggle.dataset.divergent", ref=ref,
+                    expected=expected, actual=actual or 0))
         return
     archive = ref.split("/", 1)[-1].removeprefix("isaacli-") + ".tar.gz"
     root = archive.removesuffix(".tar.gz")
@@ -2341,7 +2371,11 @@ def save_kaggle_profile(url, slug, model, api_key, config_file=None,
         # The same number the kernel was started with, read from the same
         # place, so the two cannot drift apart.
         "num_ctx": _kernel_context(model),
-        "thinking": False,
+        # A model that thinks by default needs to be told how much, and only the
+        # catalogue knows which ones do and at what temperature they were tuned.
+        "thinking": model.get("thinking", False),
+        **({"temperature": model["temperature"]}
+           if model.get("temperature") is not None else {}),
     }
     data["default_profile"] = profile_name
     state = data.setdefault("kaggle", {})
@@ -2634,7 +2668,7 @@ def run_prepare_assets(input_fn=None, run_fn=subprocess.run, config_file=None,
         say(t("cli.kaggle.failed", error=error))
         return 1
     for ref in available.values():
-        say(t("cli.kaggle.assets.available", ref=ref))
+        say(_asset_line(model, ref))
     missing = [kind for kind in ("binary", "model") if kind not in available]
     if not missing:
         say(t("cli.kaggle.prepare.nothing_missing", username=username))
@@ -3343,7 +3377,9 @@ def _replayable_model(model):
     for marker, key in (("__MODEL_ALIAS__", "alias"), ("__MODEL_REPO__", "repo"),
                         ("__MODEL_FILE__", "file"),
                         ("__CUDA_ARCH__", "cuda_arch"),
-                        ("__MACHINE_SHAPE__", "machine_shape")):
+                        ("__MACHINE_SHAPE__", "machine_shape"),
+                        ("__DATASET_REF__", "dataset_ref"),
+                        ("__CPU_TENSORS__", "cpu_tensors")):
         try:
             _kernel_value(marker, model.get(key))
         except RuntimeError:
@@ -3353,6 +3389,11 @@ def _replayable_model(model):
         value = model.get(key)
         if value is not None and not isinstance(value, (int, float)):
             return key
+    companions = model.get("companion_files")
+    if companions is not None and not (
+            isinstance(companions, dict)
+            and all(isinstance(size, int) for size in companions.values())):
+        return "companion_files"
     url = model.get("file_url")
     if url is not None and not str(url).startswith(MODEL_FILE_URL_PREFIX):
         # The only writer of this field builds it from that root, and the value
@@ -3514,7 +3555,7 @@ def run_kaggle(validation_cpu=False, input_fn=None, run_fn=subprocess.run,
             say(t("cli.kaggle.failed", error=error))
             return 1
         for ref in dataset_sources:
-            say(t("cli.kaggle.assets.available", ref=ref))
+            say(_asset_line(model, ref))
     # Asked before the push confirmation, because the ceiling is part of what is
     # being consented to: how many hours of a weekly budget this may cost at
     # most, whether or not anybody is left watching it.

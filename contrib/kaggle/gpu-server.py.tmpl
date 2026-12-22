@@ -50,6 +50,9 @@ GPU_COUNT = __GPU_COUNT__
 SPLIT_MODE = "__SPLIT_MODE__"
 # Empty unless the model is looped: see _tensor_split in cli_kaggle.py.
 TENSOR_SPLIT = "__TENSOR_SPLIT__"
+# A table looked up a few rows per token, too big for the cards and not worth
+# their memory. It stays on disk and is read on demand.
+CPU_TENSORS = "__CPU_TENSORS__"
 CONTEXT = __CONTEXT__
 # llama-server's own log level, and 3 is the level it picks for itself. It is a
 # parameter because of what level 4 turns out to contain, measured 2026-09-08 on
@@ -222,6 +225,27 @@ if model_path is None:
          f"https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}"])
 else:
     stage(f"using the attached weight at {model_path}")
+def bring_table_close(first_part, folder):
+    """Copy the later parts of a split weight to this machine's own disk.
+
+    The table named by CPU_TENSORS is read a few rows per token, and an
+    attached dataset is a network mount: the cards sit waiting for it.
+    The first part is only read once, so it stays where it is, linked beside
+    the copies because llama.cpp looks for the parts in one folder.
+    """
+    prefix, _, count = first_part.stem.rpartition("-of-")
+    folder.mkdir(parents=True, exist_ok=True)
+    for part in sorted(first_part.parent.glob(f"{prefix[:-5]}*-of-{count}.gguf")):
+        if part.name != first_part.name:
+            shutil.copyfile(part, folder / part.name)
+    linked = folder / first_part.name
+    linked.symlink_to(first_part)
+    return linked
+
+
+if CPU_TENSORS:
+    stage("copying the on-demand table off the network mount")
+    model_path = bring_table_close(model_path, Path(SCRATCH) / "weights")
 phase("weight_ready", f"bytes={model_path.stat().st_size}")
 def library_path(root):
     """Every directory of the prepared runtime that holds a shared object.
@@ -264,6 +288,9 @@ if GPU_COUNT > 1:
     server_command.extend(["--split-mode", SPLIT_MODE])
     if TENSOR_SPLIT:
         server_command.extend(["--tensor-split", TENSOR_SPLIT])
+if CPU_TENSORS:
+    server_command.extend(["-ot", f"{CPU_TENSORS}=CPU",
+                           "--load-mode", "mmap", "--lazy-mode", "on"])
 stage("starting llama-server, which reads the whole weight before it answers")
 # The two figures the client used to decide this context, so the log carries
 # everything the subtraction needs without having to look anything up.

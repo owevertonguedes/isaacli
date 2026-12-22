@@ -565,6 +565,100 @@ except RuntimeError as error:
 check(twin_verified is None,
       f"a prepared twin is found in its dataset under the name the kernel saved ({twin_verified})")
 
+# A weight in two files that somebody else already published. Nothing about it
+# is on this account, so the launch has to attach their dataset, and stop before
+# spending anything when either file is not the one the catalogue reviewed.
+split_model = next(
+    model for model in cli_kaggle.models_for_accelerator("NvidiaTeslaT4")
+    if model.get("companion_files"))
+split_files = {
+    cli_kaggle.dataset_file_name(name): size
+    for name, size in {split_model["file"]: split_model["model_bytes"],
+                       **split_model["companion_files"]}.items()}
+
+
+def split_listing(files):
+    def listing(command, **_kwargs):
+        rows = ("".join(f"{name},{size}\n" for name, size in files.items())
+                if "files" in command else "")
+        head = "name,size\n" if "files" in command else "ref,title\n"
+        return SimpleNamespace(returncode=0, stdout=head + rows, stderr="")
+    return listing
+
+
+split_available = cli_kaggle._available_asset_refs(
+    "/fake/kaggle", "owner", split_model, split_listing(split_files), {})
+check(split_available == {"model": split_model["dataset_ref"]},
+      f"a public dataset outside the account is attached ({split_available})")
+
+
+def nagging_listing(command, **kwargs):
+    answer = split_listing(split_files)(command, **kwargs)
+    answer.stdout = ("Warning: Looks like you're using an outdated `kaggle` "
+                     "version (installed: 2.2.5)\n" + answer.stdout)
+    return answer
+
+
+check(cli_kaggle._dataset_files("/fake/kaggle", "a/b", nagging_listing, {})
+      == split_files,
+      "the CLI's notice about its own version is not read as the table header")
+check("delete" not in cli_kaggle._asset_line(split_model, split_model["dataset_ref"])
+      and "delete" in cli_kaggle._asset_line(split_model, "owner/runtime"),
+      "nobody is told to delete a dataset that is not theirs")
+split_refused = []
+for broken in (dict(list(split_files.items())[:1]),
+               {**split_files, list(split_files)[1]: 1}, {}):
+    try:
+        cli_kaggle._available_asset_refs(
+            "/fake/kaggle", "owner", split_model, split_listing(broken), {})
+    except RuntimeError:
+        split_refused.append(True)
+check(len(split_refused) == 3,
+      "a missing or altered second file stops the launch before the push")
+for label, model in (("split", split_model), ("plain", t4_model)):
+    split_dir = root / f"gpu-tensors-{label}"
+    split_dir.mkdir()
+    cli_kaggle._render_kernel(
+        split_dir, f"account-one/{split_dir.name}", model, "key", False, [])
+    split_source = (split_dir / f"{split_dir.name}.py").read_text(encoding="utf-8")
+    split_scope = {"server_command": [], "CPU_TENSORS": re.search(
+        r'^CPU_TENSORS = "(.*)"$', split_source, re.M).group(1)}
+    exec(re.search(r"^if CPU_TENSORS:\n    server_command.*\n(?:[ \t]+.*\n)+",  # noqa: S102
+                   split_source, re.M).group(0), split_scope)
+    expected = (["-ot", "per_layer_token_embd=CPU", "--load-mode", "mmap",
+                 "--lazy-mode", "on"] if label == "split" else [])
+    check(split_scope["server_command"] == expected,
+          f"the {label} weight gets its own placement: {split_scope['server_command']}")
+split_input, split_near = root / "split-input", root / "split-near"
+split_input.mkdir()
+for name in ("m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "other.gguf"):
+    (split_input / name).write_text(name)
+split_scope = {"shutil": shutil}
+exec(re.search(r"^def bring_table_close.*?(?=^if CPU_TENSORS)",  # noqa: S102
+               split_source, re.M | re.S).group(0), split_scope)
+split_first = split_scope["bring_table_close"](
+    split_input / "m-00001-of-00002.gguf", split_near)
+check(split_first.is_symlink() and split_first.read_text() == split_first.name
+      and not (split_near / "m-00002-of-00002.gguf").is_symlink()
+      and sorted(item.name for item in split_near.iterdir())
+      == ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"],
+      "the on-demand part is copied beside a link to the first one")
+check(cli_kaggle._replayable_model(split_model) is None
+      and cli_kaggle._replayable_model(
+          {**split_model, "cpu_tensors": 'x"]; import os'}) == "cpu_tensors"
+      and cli_kaggle._replayable_model(
+          {**split_model, "dataset_ref": "a/b c"}) == "dataset_ref"
+      and cli_kaggle._replayable_model(
+          {**split_model, "companion_files": ["x"]}) == "companion_files",
+      "a remembered split weight is replayed, and an edited one is not")
+split_config = root / "split-profile" / "config.json"
+split_profile = cli_kaggle.save_kaggle_profile(
+    "https://x.trycloudflare.com", "owner/isaacli-gpu-split", split_model, "key",
+    split_config)
+split_saved = config.load(split_config)["profiles"][split_profile]
+check(split_saved["thinking"] == "low" and split_saved["temperature"] == 1.0,
+      "the profile carries the thinking level and temperature of the catalogue")
+
 p100_models = cli_kaggle.models_for_accelerator("NvidiaTeslaP100")
 t4_models = cli_kaggle.models_for_accelerator("NvidiaTeslaT4")
 p100_aliases = {model["alias"] for model in p100_models}

@@ -150,6 +150,34 @@
       "benchmark_owner": "Qwen"
     },
     {
+      "name": "Qwen4-35B-A3B, UD-Q4_K_M",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "file": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+      "companion_files": {
+        "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf": 11520258240
+      },
+      "dataset_ref": "moyuzj/qwen4-35b-a3b-gguf",
+      "cpu_tensors": "per_layer_token_embd",
+      "thinking": "low",
+      "temperature": 1.0,
+      "alias": "qwen4-35b-a3b",
+      "source": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF",
+      "model_bytes": 23664328800,
+      "n_layers": 10,
+      "block_count": 40,
+      "recurrent_bytes": 263454720,
+      "n_kv_heads": 2,
+      "head_dim": 256,
+      "benchmark": "Intelligence Index 25 (Artificial Analysis)",
+      "benchmark_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "benchmark_owner": "Artificial Analysis",
+      "scores": {
+        "aa_intelligence": 25
+      },
+      "active_ratio": 0.03125,
+      "expert_fraction": 0.8748646420091999
+    },
+    {
       "name": "Qwen3 Coder 30B A3B Instruct, Q4_K_M",
       "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
       "file": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
