@@ -2169,7 +2169,10 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
     the same step measured 3 minutes for a 17.28 GiB weight and over 30 for a
     22.53 GiB one, so no rate derived from those points would be a measurement.
     What does bound the wait without inventing anything is the kernel's own
-    life. It cannot publish a URL after the ceiling its own push carries, and
+    life, which starts when it leaves Kaggle's queue and not at the push: on
+    2026-12-24 a one-hour launch was given up on after an hour of QUEUED, with
+    no quota spent and its place in the queue offered for deletion. Once it runs
+    it cannot publish a URL after the ceiling its own push carries, and
     it raises rather than hang if the server never answers, so waiting that long
     can only end in a URL or in a state Kaggle calls terminal. Twice on
     2026-08-22 the old clock ended a dense launch that was still loading, and
@@ -2198,6 +2201,7 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
     # user is told once, with the error, and decides; deleting is theirs.
     failing_streams = 0
     warned_stream = False
+    warned_queue = False
     while time.monotonic() < deadline:
         stream_error = None
         stream_lines = 0
@@ -2272,6 +2276,11 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
                 except subprocess.TimeoutExpired:
                     process.kill()
         state = _kernel_state(executable, slug, run_fn, env)
+        if state == "QUEUED":
+            deadline = time.monotonic() + timeout
+            if not warned_queue:
+                warned_queue = True
+                say(t("cli.kaggle.url.queued", slug=slug))
         if state == "RUNNING":
             # Only read when the stream ends, which a running kernel's stream
             # mostly does not, so this is often absent or late. The kernel's

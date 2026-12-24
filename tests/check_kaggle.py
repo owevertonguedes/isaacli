@@ -4077,6 +4077,52 @@ check(failing_url == "https://late.trycloudflare.com"
       and "kaggle --stop" in failing_text,
       f"a log stream that keeps failing while the kernel runs is reported once, and the wait continues ({failing_text!r})")
 
+# On 2026-12-24 a launch with a one-hour ceiling was given up on after an hour in
+# Kaggle's queue, before it had a machine. The queue here outlasts the ceiling
+# several times over, and the ceiling still ends the wait once the kernel runs.
+def queue_then(final_lines, queued_polls):
+    polls = []
+
+    def status(command, **kwargs):
+        polls.append(command)
+        state = "QUEUED" if len(polls) <= queued_polls else "RUNNING"
+        return SimpleNamespace(
+            returncode=0, stdout=f'has status "KernelWorkerStatus.{state}"',
+            stderr="")
+
+    screen, clock, outcome = io.StringIO(), _Clock(20 * 60), ""
+    try:
+        cli_kaggle.time.sleep = lambda _seconds: None
+        cli_kaggle.time.monotonic = clock
+        cli_kaggle.select.select = lambda streams, _w, _x, _timeout=0: (
+            [stream for stream in streams if stream._lines], [], [])
+        with redirect_stdout(screen):
+            outcome = cli_kaggle.discover_tunnel_url(
+                "/fake/kaggle", "owner/isaacli-gpu-queue", timeout=60 * 60,
+                popen_fn=lambda command, **kwargs: _FakeLog(
+                    final_lines if len(polls) >= queued_polls else []),
+                run_fn=status)
+    except RuntimeError as error:
+        outcome = str(error)
+    finally:
+        cli_kaggle.time.sleep = original_sleep
+        cli_kaggle.time.monotonic = original_monotonic
+        cli_kaggle.select.select = original_select
+    return outcome, clock.now, " ".join(screen.getvalue().split())
+
+
+queue_url, queue_time, queue_screen = queue_then(
+    ["TUNNEL_URL=https://after-the-queue.trycloudflare.com\n"], 12)
+queue_notice = " ".join(cli_kaggle.t(
+    "cli.kaggle.url.queued", slug="owner/isaacli-gpu-queue").split())
+check(queue_url == "https://after-the-queue.trycloudflare.com"
+      and queue_time > 4 * 60 * 60 and queue_screen.count(queue_notice) == 1,
+      f"time in Kaggle's queue does not count against the session, and is said once "
+      f"({queue_url!r}, {queue_time / 60:.0f} simulated minutes, {queue_screen!r})")
+stuck, stuck_time, _screen = queue_then([], 2)
+check("RUNNING" in stuck and stuck_time < 6 * 60 * 60,
+      f"a kernel that left the queue is still held to its ceiling ({stuck!r})")
+
 # Giving up has to name the cause. Saying the log ended describes the symptom of
 # a stream that always ends while the kernel is queued, and the user reads it as
 # a kernel that died when it is alive and spending quota.
