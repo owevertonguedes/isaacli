@@ -80,9 +80,10 @@ PCI_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel"}
 # are which build can address that vendor's hardware at all. Vulkan is the
 # vendor-neutral one and therefore the last resort that still uses the GPU.
 #
-# NVIDIA is the case worth naming: upstream publishes CUDA binaries for Windows
-# only, so on Linux the published build that reaches an NVIDIA card is Vulkan.
-# Confirmed against the live asset list, 2026-08-23.
+# NVIDIA is the case worth naming. Upstream now publishes CUDA for Linux too, as
+# "cuda-12.8" next to a separate archive with the CUDA libraries, seen in b13672.
+# This installer takes one archive and matches the plain name, so on Linux an
+# NVIDIA card still gets Vulkan. The Kaggle kernel does use the CUDA pair.
 VENDOR_BACKENDS = {
     "nvidia": ["cuda", "vulkan"],
     "amd": ["rocm", "vulkan"],
@@ -570,9 +571,50 @@ def context_ceiling(model, vram_mb, overhead_mb=None, device_free_mb=None,
     return room, "memory"
 
 
+def prompt_cache_dir():
+    """Where llama-server keeps the prompts it already read.
+
+    Under the cache root, so a purge takes it away with everything else that
+    can be rebuilt.
+    """
+    return config.cache_path() / "prompts"
+
+
+def prompt_cache_limit_mb():
+    """A twentieth of the disk that is free now, as the size limit in MiB."""
+    root = config.cache_path()
+    while not root.exists():
+        root = root.parent
+    return shutil.disk_usage(root).free // 20 // (1024 * 1024)
+
+
+def supports_prompt_cache(executable, run_fn=subprocess.run):
+    """Whether this build has the option: it is recent, and marked experimental."""
+    try:
+        result = run_fn([str(executable), "--help"], capture_output=True,
+                        text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        debug.note("llama_cpp.supports_prompt_cache", str(error))
+        return False
+    return "--cache-disk-max-size" in (result.stdout or "") + (result.stderr or "")
+
+
+def ensure_prompt_cache(command):
+    """Create the folder a saved command names, private to this user.
+
+    llama-server refuses to start when it is missing, and a cache folder is
+    exactly what somebody deletes to free space. The files hold the prompts as
+    plain text, hence the mode.
+    """
+    if "--cache-disk" not in command:
+        return
+    Path(command[command.index("--cache-disk") + 1]).mkdir(
+        mode=0o700, parents=True, exist_ok=True)
+
+
 def server_command(executable, model_path, context, device=None, host="127.0.0.1",
                    port=8080, alias=None, gpu_layers=99,
-                   cache_type_k=None, cache_type_v=None):
+                   cache_type_k=None, cache_type_v=None, prompt_cache_mb=0):
     """The exact invocation isaacli uses to serve a local model.
 
     Everything decided here was previously frozen in a shell script outside the
@@ -586,6 +628,10 @@ def server_command(executable, model_path, context, device=None, host="127.0.0.1
     None, llama-server keeps its own default, f16, and neither flag is
     emitted; a caller that knows the profile's cache type passes it so the
     running server matches the ceiling that was shown for it.
+
+    `prompt_cache_mb` keeps what the model already read on disk, up to that
+    size, so the next start does not read the same instructions again. Zero is
+    off, which is also llama-server's default.
     """
     command = [str(executable), "-m", str(model_path)]
     if alias:
@@ -601,6 +647,9 @@ def server_command(executable, model_path, context, device=None, host="127.0.0.1
         command += ["--cache-type-k", str(cache_type_k)]
     if cache_type_v:
         command += ["--cache-type-v", str(cache_type_v)]
+    if prompt_cache_mb:
+        command += ["--cache-disk", str(prompt_cache_dir()),
+                    "--cache-disk-max-size", str(int(prompt_cache_mb))]
     command += [
         "--host", str(host), "--port", str(port),
         "--jinja",

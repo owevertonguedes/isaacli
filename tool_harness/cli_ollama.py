@@ -25,6 +25,7 @@ from pathlib import Path
 import agent
 import config
 import debug
+import llama_cpp
 from cli_i18n import t
 from cli_presentation import _color, say
 
@@ -33,6 +34,10 @@ from cli_presentation import _color, say
 # purpose: the cost of waiting is a slow first turn, the cost of giving up too
 # early is a turn that fails against a server that was about to be ready.
 AUTOSTART_TIMEOUT = 180.0
+# Seconds a local server gets to leave after SIGTERM. It is a ceiling, the wait
+# ends with the process: one that keeps its prompts on disk writes them now, and
+# killing it halfway throws away what the next start would have reused.
+AUTOSTART_STOP_SECONDS = 30.0
 
 
 def _runtime_ollama_dir():
@@ -416,6 +421,7 @@ class OllamaMixin:
             # code 1". Truncated at every start, so it never outgrows one run.
             log_path = _runtime_ollama_dir() / f"{key}.log"
             try:
+                llama_cpp.ensure_prompt_cache(autostart["cmd"])
                 with log_path.open("wb") as log:
                     self.autostart_proc = subprocess.Popen(
                         autostart["cmd"], stdin=subprocess.DEVNULL,
@@ -487,7 +493,7 @@ class OllamaMixin:
                 return
             try:
                 os.kill(int(server_pid), signal.SIGTERM)
-                deadline = time.monotonic() + 3
+                deadline = time.monotonic() + AUTOSTART_STOP_SECONDS
                 while _same_process(server_pid, state.get("server_start")):
                     if time.monotonic() >= deadline:
                         os.kill(int(server_pid), signal.SIGKILL)

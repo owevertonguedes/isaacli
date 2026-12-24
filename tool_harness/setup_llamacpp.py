@@ -660,13 +660,32 @@ def choose_context(tr, input_fn, model, device_free_mb=None):
 
 # --- saving the profile -----------------------------------------------------
 
+def choose_prompt_cache(tr, input_fn, executable):
+    """Ask whether to keep read prompts on disk. The size in MiB, 0 for no.
+
+    None when the user backed out. Not asked of a build without the option.
+    """
+    if not llama_cpp.supports_prompt_cache(executable):
+        return 0
+    limit_mb = llama_cpp.prompt_cache_limit_mb()
+    index = _select(
+        tr, _t(tr, "llamacpp.prompts.title"),
+        [_t(tr, "llamacpp.prompts.option.no"),
+         _t(tr, "llamacpp.prompts.option.yes",
+            size=units.gib(limit_mb * 1024 * 1024)),
+         _t(tr, "navigation.back")],
+        input_fn, _t(tr, "llamacpp.prompts.explain",
+                     path=llama_cpp.prompt_cache_dir()))
+    return [0, limit_mb, None][index]
+
+
 def _profile_name(model):
     slug = re.sub(r"[^a-z0-9]+", "-", str(model["name"]).lower()).strip("-")
     return f"llamacpp-{slug or 'model'}"
 
 
 def save_profile(data, model, executable, context, device, port, alias=None,
-                 cache_type=None, partial=False):
+                 cache_type=None, partial=False, prompt_cache_mb=0):
     """Write the profile, with the launch command this program decided.
 
     Saved as openai_compatible with an autostart, which is the same shape the
@@ -686,7 +705,7 @@ def save_profile(data, model, executable, context, device, port, alias=None,
     command = llama_cpp.server_command(
         executable, model["path"], context, device=device, port=port,
         alias=alias, cache_type_k=cache_type, cache_type_v=cache_type,
-        gpu_layers=None if partial else 99)
+        gpu_layers=None if partial else 99, prompt_cache_mb=prompt_cache_mb)
     base_url = f"http://127.0.0.1:{port}/v1"
     name = _profile_name(model)
     data.setdefault("profiles", {})[name] = {
@@ -745,6 +764,9 @@ def run(language, input_fn, config_file, tr, onboarding_task=None,
     if chosen is None:
         return "__engine__"
     context, cache_type, partial = chosen
+    prompt_cache_mb = choose_prompt_cache(tr, input_fn, executable)
+    if prompt_cache_mb is None:
+        return "__engine__"
     port = free_port()
     if port is None:
         say(_t(tr, "llamacpp.port.none", base=BASE_PORT))
@@ -755,6 +777,7 @@ def run(language, input_fn, config_file, tr, onboarding_task=None,
         _store_onboarding(data, onboarding_task)
     remember_folder(data, model)
     save_profile(data, model, executable, context, device, port,
-                cache_type=cache_type, partial=partial)
+                cache_type=cache_type, partial=partial,
+                prompt_cache_mb=prompt_cache_mb)
     config.save(data, config_file)
     return 0

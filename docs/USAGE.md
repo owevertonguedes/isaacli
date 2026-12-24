@@ -104,6 +104,12 @@ treats the provider's own HTTP 400 rejection as the source of truth: it retries
 without the parameter, tells you, and saves the correction to the profile so the
 extra round trip does not repeat.
 
+### Keeping read prompts on disk
+
+A local model reads the system prompt and the project instructions again every time its server starts, which on a small card can take minutes. When the installed llama.cpp has the option, the local GGUF setup asks whether to keep on disk what the model already read, through llama-server's own `--cache-disk`. The default answer is no.
+
+The files hold your prompts as plain text. They live in `~/.cache/isaacli/prompts`, in a folder only your user can open, limited to a twentieth of the disk that was free at setup, and `isaacli uninstall --purge` removes them. llama.cpp marks the option as experimental.
+
 ### Local servers you run yourself
 
 A base endpoint on `localhost`, `127.0.0.1` or `::1` needs no API key: a server
@@ -134,7 +140,7 @@ edit it directly in `~/.config/isaacli/config.json`:
 
 Ollama remains the recommended engine, because it is one installer with a model
 catalog, it already manages its own lifecycle, and it ships the CUDA backend
-while the llama.cpp release for Linux is Vulkan. A direct llama-server is
+while the llama.cpp build isaacli installs on Linux is Vulkan. A direct llama-server is
 offered as an alternative, not as a promise of more speed: measured against each
 other on this project's hardware on 2026-08-21, same GGUF and same context with
 the orders swapped, Ollama did 39.36 tok/s against llama-server's 37.34, and

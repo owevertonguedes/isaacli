@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tool_harness"))
 
+import config
 import hardware
 import llama_cpp
 import model_discovery
@@ -80,8 +81,8 @@ check(llama_cpp.backend_order(vendors=[], system="linux") == ["cpu"],
 check(llama_cpp.backend_order(vendors=["nvidia"], system="darwin") == [],
       "macOS is not offered a backend menu it does not have")
 
-# Upstream publishes no Linux CUDA build, so an NVIDIA machine has to land on
-# the build that can actually address the card.
+# With no asset under the plain name "cuda", which is every Linux release so
+# far, an NVIDIA machine lands on the build that can address the card.
 nvidia_assets = {"vulkan": {"backend": "vulkan"}, "cpu": {"backend": "cpu"}}
 chosen, skipped = llama_cpp.choose_asset(
     nvidia_assets, llama_cpp.backend_order(vendors=["nvidia"], system="linux"))
@@ -555,6 +556,38 @@ check(command[command.index("--cache-type-k") + 1] == "q8_0"
       and command[command.index("--cache-type-v") + 1] == "q8_0",
       "the launch command carries the cache type used for its context ceiling")
 
+# Keeping read prompts on disk is a choice: off unless asked for, refused to a
+# build that lacks it, and the folder comes back when somebody deleted it.
+check("--cache-disk" not in command, "read prompts stay off the disk unless asked for")
+_cache_home = os.environ.get("XDG_CACHE_HOME")
+os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
+try:
+    kept = llama_cpp.server_command("/bin/llama-server", "/m.gguf", 16384,
+                                    prompt_cache_mb=2048)
+    folder = Path(kept[kept.index("--cache-disk") + 1])
+    check(kept[kept.index("--cache-disk-max-size") + 1] == "2048"
+          and folder.is_relative_to(config.cache_path()),
+          "the size limit is always sent, and purge covers the folder")
+    llama_cpp.ensure_prompt_cache(command)
+    check(not folder.exists(), "a command without the option creates nothing")
+    llama_cpp.ensure_prompt_cache(kept)
+    llama_cpp.ensure_prompt_cache(kept)
+    check(folder.is_dir() and folder.stat().st_mode & 0o077 == 0,
+          "the folder is created for this user only, and an existing one is fine")
+    check(llama_cpp.prompt_cache_limit_mb() > 0, "the limit comes from the free disk")
+finally:
+    if _cache_home is None:
+        del os.environ["XDG_CACHE_HOME"]
+    else:
+        os.environ["XDG_CACHE_HOME"] = _cache_home
+_help = lambda text: lambda *_a, **_k: type("R", (), {"stdout": text, "stderr": ""})()
+def _broken(*_a, **_k):
+    raise OSError("no such file")
+check(llama_cpp.supports_prompt_cache("x", _help("--cache-disk-max-size N"))
+      and not llama_cpp.supports_prompt_cache("x", _help("--cache-ram N"))
+      and not llama_cpp.supports_prompt_cache("x", _broken),
+      "a build without the option, or one that does not run, is never offered it")
+
 # --- the table the choice is actually made on -------------------------------
 
 import setup_llamacpp
@@ -695,7 +728,6 @@ check("m" in measured_table["legend"] and "measured here" in measured_table["leg
 # registered by hand, so a weight in anybody's own directory was invisible even
 # while it was answering requests.
 
-import config
 
 sys.path.insert(0, str(HERE))
 from gguf_fixture import write_gguf, dense_keys
@@ -961,6 +993,22 @@ finally:
 check(chosen is not None and chosen[2] is True and offered and offered[0]
       and chosen[0] == offered[0] < 262144,
       f"the context menu for a model larger than the card is capped, and marked partial ({offered}, {chosen})")
+asked_prompts = []
+original_support = llama_cpp.supports_prompt_cache
+original_select = setup_llamacpp._select
+try:
+    setup_llamacpp._select = lambda _tr, title, options, *_a, **_k: (
+        asked_prompts.append(options) or 1)
+    llama_cpp.supports_prompt_cache = lambda _exe: False
+    off = setup_llamacpp.choose_prompt_cache(tr, None, "x")
+    llama_cpp.supports_prompt_cache = lambda _exe: True
+    on = setup_llamacpp.choose_prompt_cache(tr, None, "x")
+finally:
+    llama_cpp.supports_prompt_cache = original_support
+    setup_llamacpp._select = original_select
+check(off == 0 and on > 0 and len(asked_prompts) == 1
+      and asked_prompts[0][0].startswith("No"),
+      "the question is only asked when the build can, and the first answer is no")
 partial_profile = {}
 setup_llamacpp.save_profile(
     partial_profile, dict(ornith_9b, name="Ornith-1.5-9B", path="/m.gguf"),
