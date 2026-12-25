@@ -1115,7 +1115,6 @@ def _kaggle_fit(model, accelerator):
             name for name, item in _kaggle_accelerators().items()
             if item is accelerator),
         "machine_label": accelerator["label"],
-        "cuda_arch": accelerator["cuda_arch"],
         "gpu_count": accelerator["gpu_count"],
     })
     return report
@@ -1165,7 +1164,6 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
             report.update({
                 "machine_shape": "NvidiaTeslaT4",
                 "machine_label": accelerator["label"],
-                "cuda_arch": accelerator["cuda_arch"],
                 "gpu_count": accelerator["gpu_count"],
             })
             models.append(report)
@@ -1235,7 +1233,6 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
     report.update({
         "machine_shape": "NvidiaTeslaT4",
         "machine_label": accelerator["label"],
-        "cuda_arch": accelerator["cuda_arch"],
         "gpu_count": accelerator["gpu_count"],
     })
     return report

@@ -558,13 +558,17 @@ try:
     original_select = cli_kaggle.terminal_ui.select
     try:
         cli_kaggle.terminal_ui.select = lambda title, options, **kwargs: (
-            drawn.append((title, options)) or 0)
+            drawn.append((title, options)) or next(
+                (row for row, option in enumerate(options)
+                 if "Qwen3.8-27B" in option), 0))
         with redirect_stdout(io.StringIO()):
             task_model = setup_ollama._dynamic_kaggle_selector(
                 lambda _prompt="": "1", catalog, fake_urlopen,
                 onboarding_task="fix_bug",
                 saved_models=[{
-                    **json.loads(Path(catalog).read_text(encoding="utf-8"))["kaggle"][0],
+                    **next(item for item in json.loads(
+                        Path(catalog).read_text(encoding="utf-8"))["kaggle"]
+                        if item["alias"] == "qwen38-27b"),
                     "file": "Qwen3.8-27B-UD-Q6_K_L.gguf",
                     "alias": "saved-qwen38-q6",
                     "model_bytes": 24193919904,
@@ -647,7 +651,11 @@ check(sorted(fix_order) == sorted(curated),
 
 build_order = [item["alias"] for item in
                model_discovery.order_for_task(kaggle_catalog, "build_new")]
-check(build_order[:2] == ["qwen38-27b", "qwen3-30b-a3b-2507"],
+# The first ruler with a model on it leads, strongest first, and the models
+# scored only on the next ruler follow in the same way.
+check(build_order[0] == "muse-glimmer-1-5-30b"
+      and build_order.index("qwen4-35b-a3b") < build_order.index("qwen38-27b")
+      < build_order.index("qwen3-30b-a3b-2507"),
       "build_new promotes the models scored on its rulers, best ruler first")
 
 # Inside one ruler the number does decide, and the curated order does not

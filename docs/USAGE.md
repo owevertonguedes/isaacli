@@ -40,7 +40,7 @@ Run `isaacli kaggle` when the model should run on Kaggle. The command:
 3. reports every registered account's remaining accelerator quota and every visible active kernel in the selected account;
 4. refuses a push while another visible kernel is active;
 5. offers curated GGUF models that fit the two-GPU target, with links to their model cards;
-6. checks for reusable private assets owned by the selected account; when they are absent, it announces the measured 34 minute startup cost and offers one-time preparation without GPU quota;
+6. checks whether the selected account already holds the weight as a private dataset; when it does not, it states how much the launch will download and offers to prepare it once without GPU quota;
 7. asks for explicit confirmation, pushes a private GPU kernel and follows `kaggle kernels logs -f` until the tunnel URL appears;
 8. stores the generated API key in `secrets.json` and a generic `openai_compatible` profile in `config.json`.
 
@@ -48,9 +48,9 @@ Kaggle's own CLI has no command that stops a running kernel, only one that delet
 
 Closing a REPL session ends the kernel it opened. Finishing a single request does not: the kernel stays up and the next invocation reuses it, because a kernel can take tens of minutes between the push and its URL and paying that per question makes the whole path unusable from a script. What stops a kernel nobody comes back to is the kernel itself, through the ceiling agreed at launch and through the silence timeout it is given.
 
-The versioned GPU notebook is [gpu-server.py.tmpl](../contrib/kaggle/gpu-server.py.tmpl). Prepared datasets are always derived from the authenticated Kaggle username and are private by default. If either input is absent, the same notebook remains self-contained and compiles or downloads the missing input after warning about the measured cost. It is never started by opening an isaacli session.
+The versioned GPU notebook is [gpu-server.py.tmpl](../contrib/kaggle/gpu-server.py.tmpl). It downloads the official llama.cpp build for Linux and CUDA from its GitHub release, pinned by SHA-256, so nothing is compiled. A prepared weight is always derived from the authenticated Kaggle username and is private by default; when it is absent, the same notebook downloads it from Hugging Face. A catalogue entry can also name a draft model, which proposes tokens for the main one to confirm, and the sampling its maker recommends. It is never started by opening an isaacli session.
 
-`isaacli kaggle --prepare-assets` runs only the preparation half: it picks an account and a model, reports which reusable assets that account already owns, and builds the missing ones. The CUDA runtime is compiled by a private CPU kernel and published as a private dataset, so this requests no accelerator and spends no GPU quota. Publishing the model weight is a separate confirmation, because it downloads the file locally first. Nothing is pushed to a GPU and no endpoint is saved.
+`isaacli kaggle --prepare-assets` runs only the preparation half: it picks an account and a model, reports whether that account already holds the weight, and otherwise has a private CPU kernel download it and publish it as a private dataset. This requests no accelerator, spends no GPU quota and never sends the weight through this machine. Nothing is pushed to a GPU and no endpoint is saved.
 
 A recorded kernel that Kaggle no longer runs is forgotten on the next run, together with the profile it created, because a tunnel URL is minted per session and never comes back. A profile that was repointed somewhere else is left alone.
 

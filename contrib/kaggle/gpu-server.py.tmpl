@@ -1,4 +1,4 @@
-"""Kaggle GPU server for isaacli with optional reusable private inputs."""
+"""Kaggle GPU server for isaacli. The weight may come attached or be downloaded."""
 import os
 import re
 import shutil
@@ -41,10 +41,14 @@ MODEL_NAME = MODEL_FILE.rsplit("/", 1)[-1]
 if MODEL_NAME.endswith(".gguf_file"):
     MODEL_NAME = MODEL_NAME[:-len("_file")]
 API_KEY = "__API_KEY__"
-CUDA_ARCH = "__CUDA_ARCH__"
 LLAMA_BUILD = "__LLAMA_BUILD__"
-RUNTIME_REVISION = "__RUNTIME_REVISION__"
-RUNTIME_NAME = f"llama-cuda-sm{CUDA_ARCH}-{LLAMA_BUILD}-{RUNTIME_REVISION}"
+# The two files upstream publishes for this build: the server, and the CUDA
+# libraries it links, cuBLAS included, which the GPU image no longer carries.
+LLAMA_PACKAGES = {
+    f"llama-{LLAMA_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz": "__LLAMA_SHA256__",
+    f"cudart-llama-{LLAMA_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz":
+        "__CUDART_SHA256__",
+}
 MACHINE_SHAPE = "__MACHINE_SHAPE__"
 GPU_COUNT = __GPU_COUNT__
 SPLIT_MODE = "__SPLIT_MODE__"
@@ -53,6 +57,10 @@ TENSOR_SPLIT = "__TENSOR_SPLIT__"
 # A table looked up a few rows per token, too big for the cards and not worth
 # their memory. It stays on disk and is read on demand.
 CPU_TENSORS = "__CPU_TENSORS__"
+# A small model from the same repository that proposes tokens for the big one
+# to confirm. Empty for a model that has none.
+DRAFT_FILE = "__DRAFT_FILE__"
+SAMPLING = "__SAMPLING__"
 CONTEXT = __CONTEXT__
 # llama-server's own log level, and 3 is the level it picks for itself. It is a
 # parameter because of what level 4 turns out to contain, measured 2026-09-08 on
@@ -112,14 +120,7 @@ def run(command):
     subprocess.run(command, check=True)
 
 
-def input_file(name):
-    matches = list(Path("/kaggle/input").rglob(name))
-    if len(matches) != 1:
-        raise RuntimeError(f"expected one attached {name}, found {len(matches)}")
-    return matches[0]
-
-
-runtime_root = Path(SCRATCH) / RUNTIME_NAME
+runtime_root = Path(SCRATCH) / "llama.cpp"
 
 
 def optional_input(name):
@@ -180,37 +181,23 @@ def report_vram(moment):
     print(f"[vram] {moment}: {' '.join(readings)}", flush=True)
 
 
-archive = optional_input(f"{RUNTIME_NAME}.tar.gz")
-mounted_server = optional_input("llama-server")
-if archive:
-    stage("extracting the prepared runtime archive")
-    run(["tar", "-xzf", str(archive), "-C", SCRATCH])
-elif mounted_server:
-    stage("copying the prepared runtime from the attached dataset")
-    shutil.copytree(mounted_server.parent.parent, runtime_root, dirs_exist_ok=True)
-else:
-    stage("no prepared runtime attached, building llama.cpp from source")
-    source_dir = Path(SCRATCH) / "llama.cpp"
-    run(["git", "clone", "--depth", "1", "--branch", LLAMA_BUILD,
-         "https://github.com/ggml-org/llama.cpp", str(source_dir)])
-    cuda_driver_candidates = [
-        "/usr/local/nvidia/lib64/libcuda.so.1",
-        "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
-        "/usr/local/cuda/lib64/stubs/libcuda.so",
-    ]
-    cuda_driver = next(
-        (path for path in cuda_driver_candidates if os.path.isfile(path)), None)
-    if not cuda_driver:
-        raise RuntimeError("CUDA driver library not found")
-    run(["cmake", "-S", str(source_dir), "-B", str(source_dir / "build"),
-         "-DGGML_CUDA=ON", f"-DCMAKE_CUDA_ARCHITECTURES={CUDA_ARCH}",
-         f"-DCUDA_cuda_driver_LIBRARY={cuda_driver}"])
-    run(["cmake", "--build", str(source_dir / "build"), "--config",
-         "Release", "-j4", "--target", "llama-server"])
-    runtime_root.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source_dir / "build" / "bin", runtime_root / "bin")
+def fetch(url, destination, sha256=""):
+    """Download a file, and refuse one that is not the one that was pinned."""
+    run(["curl", "-fL", "--retry", "3", "-o", str(destination), url])
+    if sha256:
+        subprocess.run(["sha256sum", "--check"], check=True,
+                       input=f"{sha256}  {destination}\n", text=True)
 
-server_binary = runtime_root / "bin" / "llama-server"
+
+stage(f"downloading llama.cpp {LLAMA_BUILD} from its own release")
+runtime_root.mkdir(parents=True, exist_ok=True)
+for package, digest in LLAMA_PACKAGES.items():
+    fetch("https://github.com/ggml-org/llama.cpp/releases/download/"
+          f"{LLAMA_BUILD}/{package}", runtime_root / package, digest)
+    run(["tar", "-xzf", str(runtime_root / package), "-C", str(runtime_root)])
+    (runtime_root / package).unlink()
+server_binary = next(path for path in runtime_root.rglob("llama-server")
+                     if path.is_file())
 server_binary.chmod(0o755)
 phase("runtime_ready")
 model_path = optional_input(MODEL_NAME)
@@ -221,8 +208,8 @@ if model_path is None:
     # whole session that follows it.
     stage(f"{MODEL_FILE} is not attached, downloading it from {MODEL_REPO}")
     model_path = Path(SCRATCH) / MODEL_NAME
-    run(["curl", "-fL", "-o", str(model_path),
-         f"https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}"])
+    fetch(f"https://huggingface.co/{MODEL_REPO}/resolve/main/{MODEL_FILE}",
+          model_path)
 else:
     stage(f"using the attached weight at {model_path}")
 def bring_table_close(first_part, folder):
@@ -246,17 +233,21 @@ def bring_table_close(first_part, folder):
 if CPU_TENSORS:
     stage("copying the on-demand table off the network mount")
     model_path = bring_table_close(model_path, Path(SCRATCH) / "weights")
+draft_path = None
+if DRAFT_FILE:
+    draft_path = optional_input(DRAFT_FILE.rsplit("/", 1)[-1])
+    if draft_path is None:
+        stage(f"downloading the draft model {DRAFT_FILE}")
+        draft_path = Path(SCRATCH) / DRAFT_FILE.rsplit("/", 1)[-1]
+        fetch(f"https://huggingface.co/{MODEL_REPO}/resolve/main/{DRAFT_FILE}",
+              draft_path)
 phase("weight_ready", f"bytes={model_path.stat().st_size}")
 def library_path(root):
-    """Every directory of the prepared runtime that holds a shared object.
+    """Every directory of the runtime that holds a shared object.
 
-    llama.cpp keeps its own shared libraries next to the binary in bin/, while
-    the CUDA runtime lands in lib/, and the RPATH baked into the binary names
-    the directory it was compiled in, which does not exist in this session. A
-    runtime that arrived as a prepared input is therefore only loadable if the
-    search path is derived from the tree that actually arrived: naming lib/
-    alone left llama-server unable to open libllama-server-impl.so, after the
-    weights had already been downloaded.
+    The RPATH baked into the binary names the directory it was compiled in,
+    which does not exist in this session, so the search path is derived from
+    the tree that actually arrived.
     """
     return os.pathsep.join(sorted(
         {str(path.parent) for path in root.rglob("*.so*")}))
@@ -291,6 +282,13 @@ if GPU_COUNT > 1:
 if CPU_TENSORS:
     server_command.extend(["-ot", f"{CPU_TENSORS}=CPU",
                            "--load-mode", "mmap", "--lazy-mode", "on"])
+if DRAFT_FILE:
+    # One slot, because that is how it was measured: the draft keeps a cache of
+    # its own for every slot the server opens.
+    server_command.extend(["-md", str(draft_path), "-ngld", "99", "-np", "1",
+                           "--spec-type", "draft-dflash2",
+                           "--spec-draft-n-max", "7"])
+server_command.extend(SAMPLING.split())
 stage("starting llama-server, which reads the whole weight before it answers")
 # The two figures the client used to decide this context, so the log carries
 # everything the subtraction needs without having to look anything up.
@@ -363,14 +361,8 @@ else:
 phase("server_launched")
 
 cloudflared = f"{SCRATCH}/cloudflared"
-mounted_cloudflared = optional_input("cloudflared-linux-amd64")
-if mounted_cloudflared:
-    shutil.copy2(mounted_cloudflared, cloudflared)
-elif (runtime_root / "cloudflared-linux-amd64").exists():
-    shutil.copy2(runtime_root / "cloudflared-linux-amd64", cloudflared)
-else:
-    run(["curl", "-fL", "-o", cloudflared,
-         "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"])
+fetch("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+      cloudflared)
 run(["chmod", "+x", cloudflared])
 tunnel = subprocess.Popen(
     [cloudflared, "tunnel", "--url", f"http://127.0.0.1:{PORT}"],

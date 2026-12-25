@@ -3,6 +3,7 @@
 import io
 import ast
 import builtins
+import hashlib
 import inspect
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import socket
 import threading
@@ -35,7 +37,6 @@ os.environ["KAGGLE_KEY"] = "ambient-key"
 
 import cli_kaggle
 BUILD = cli_kaggle.LLAMA_CPP_BUILD
-RUNTIME75 = cli_kaggle.runtime_name("75")
 import cli
 import cli_i18n
 import config
@@ -195,13 +196,12 @@ check(all(int(c[c.index("-t") + 1])
       and cli_kaggle.SESSION_CEILING_HOURS[1] * 3600
       != cli_kaggle.SESSION_TIMEOUT_SECONDS,
       "the ceiling Kaggle is given is the one the user picked, not the maximum")
-# Nothing is prepared in this scenario, so both costs apply and both are named.
-# The 34 minute figure belongs to compiling, and quoting it at an account that
-# already owns the compiled runtime would overstate what it is consenting to.
-check("34 minutes" in timeout_output.getvalue()
-      and "GiB inside the GPU kernel" in timeout_output.getvalue()
-      and "produced inside this GPU kernel" in timeout_output.getvalue(),
-      "an unprepared account is told both costs before the self-contained push")
+# The weight is not prepared in this scenario, and what that costs is named
+# before the push. The server costs seconds since upstream publishes it, so
+# nothing is said about it.
+check("GiB inside the GPU kernel" in timeout_output.getvalue()
+      and "downloaded inside this GPU kernel" in timeout_output.getvalue(),
+      "an unprepared account is told the cost before the self-contained push")
 
 profile_file = root / "profile" / "config.json"
 model = {"alias": "test-model"}
@@ -365,13 +365,9 @@ def rendered_sources_for_account(username):
             return SimpleNamespace(returncode=0, stdout=f"ref,title\n{rows}\n", stderr="")
         if "datasets files" in joined:
             model = cli_kaggle.prepared_models()[0]
-            ref = list(map(str, command))[3]
-            if ref.endswith(cli_kaggle._asset_refs(credential["username"], model)["model"].split("/", 1)[1]):
-                return SimpleNamespace(
-                    returncode=0,
-                    stdout=f"name,size\n{model['file']},{model['model_bytes']}\n", stderr="")
-            archive = ref.split("/", 1)[-1].removeprefix("isaacli-") + ".tar.gz"
-            return SimpleNamespace(returncode=0, stdout=f"name,size\n{archive},1\n", stderr="")
+            return SimpleNamespace(
+                returncode=0,
+                stdout=f"name,size\n{model['file']},{model['model_bytes']}\n", stderr="")
         if "kernels push" in joined:
             folder = Path(command[command.index("-p") + 1])
             rendered.append(json.loads((folder / "kernel-metadata.json").read_text()))
@@ -451,49 +447,77 @@ check(chosen_model["benchmark_source"] in chosen_output.getvalue()
       and chosen_model["source"] in chosen_output.getvalue(),
       "the evidence behind the chosen model is still shown, without the wall")
 
-# The prepared runtime is found by name, and the name carries both the compute
-# architecture and the llama.cpp build. A P100 launch used to extract
-# llama-cuda-sm60-b10502 and then look for the server inside a directory named
-# sm75, which is a crash after the archive was already attached. And if any of
-# the four places that spell the build tag drifts from the others, the GPU
-# kernel silently stops finding what was prepared and recompiles for half an
-# hour instead, which is the failure the prepared asset exists to remove.
-p100_dir = root / "p100-render"
-p100_dir.mkdir()
+# The server is upstream's own build, fetched by the kernel in seconds and
+# refused when it is not the file that was pinned. The download is lifted out
+# of the rendered kernel and run against a local tree shaped like the release:
+# the binary and its libraries under one folder, the CUDA libraries in another
+# archive, and an RPATH that names a directory that does not exist here.
 p100_model = next(item for item in cli_kaggle.recommended_models()
-                  if item["cuda_arch"] == "60")
-cli_kaggle._render_kernel(p100_dir, "account/p100", p100_model, "key", False, [])
-p100_source = next(path for path in p100_dir.iterdir()
-                   if path.suffix == ".py").read_text(encoding="utf-8")
-check("sm75" not in p100_source and 'CUDA_ARCH = "60"' in p100_source,
-      "a kernel rendered for one architecture never names another one")
+                  if item["machine_shape"] == "NvidiaTeslaP100")
+fetch_dir = root / "fetch-render"
+fetch_dir.mkdir()
+cli_kaggle._render_kernel(
+    fetch_dir, "account/fetch-render", t4_model, "key", False, [])
+fetch_source = (fetch_dir / "fetch-render.py").read_text(encoding="utf-8")
+fetch_tree = ast.parse(fetch_source)
+release = root / "release"
+release.mkdir()
+packages = ast.literal_eval(re.search(
+    r"^LLAMA_PACKAGES = (\{.*?^\})", fetch_source, re.M | re.S).group(1).replace(
+        'f"', '"').replace("{LLAMA_BUILD}", BUILD))
+check(sorted(packages.values()) == sorted(
+          [cli_kaggle.LLAMA_CPP_SHA256, cli_kaggle.CUDART_SHA256])
+      and all(BUILD in name for name in packages),
+      f"the kernel is told which two files to fetch and what they hash to ({packages})")
+for name, members in zip(packages, (
+        ("llama-server", "libllama-server-impl.so", "libggml-cuda.so"),
+        ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"))):
+    with tarfile.open(release / name, "w:gz") as bundle:
+        for member in members:
+            item = tarfile.TarInfo(f"{name[:12]}/{member}")
+            item.size = 1
+            bundle.addfile(item, io.BytesIO(b"x"))
+good_digests = {name: hashlib.sha256((release / name).read_bytes()).hexdigest()
+                for name in packages}
 
-# A prepared runtime is copied out of the dataset into a directory that is not
-# the one it was compiled in, so the RPATH inside the binary points at nothing
-# and every directory holding a shared object has to be on the search path.
-# Measured on Kaggle: naming lib/ alone left llama-server unable to open
-# libllama-server-impl.so, which lives in bin/, after the weights had already
-# been downloaded. The function is lifted out of the rendered kernel and run
-# against a tree shaped like the published dataset, so this exercises the code
-# that ships rather than a copy of it.
-runtime_fixture = root / "runtime-fixture" / "llama-cuda-prepared"
-for relative in ("bin/llama-server", "bin/libllama-server-impl.so",
-                 "bin/libggml-cuda.so.0", "lib/libcudart.so.12",
-                 "cloudflared-linux-amd64"):
-    target = runtime_fixture / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(b"binary")
-rendered_tree = ast.parse(p100_source)
-library_path_node = next(
-    node for node in rendered_tree.body
-    if isinstance(node, ast.FunctionDef) and node.name == "library_path")
-library_namespace = {"os": os}
-exec(compile(ast.Module(body=[library_path_node], type_ignores=[]),
-             "<rendered kernel>", "exec"), library_namespace)
-searched = library_namespace["library_path"](runtime_fixture).split(os.pathsep)
-check(str(runtime_fixture / "bin") in searched
-      and str(runtime_fixture / "lib") in searched,
-      "the rendered kernel searches every directory of the runtime that holds a library")
+
+def fetched_runtime(digests, folder):
+    """Run the kernel's own download step against the local release."""
+    def local_run(command, check=False, **kwargs):
+        if command[0] == "curl":
+            shutil.copy2(release / command[-1].rsplit("/", 1)[-1],
+                         command[command.index("-o") + 1])
+            return SimpleNamespace(returncode=0)
+        return subprocess.run(command, check=check, capture_output=True, **kwargs)
+    scope = {"subprocess": SimpleNamespace(run=local_run), "Path": Path, "os": os,
+             "LLAMA_BUILD": BUILD, "LLAMA_PACKAGES": digests,
+             "runtime_root": folder, "stage": lambda _message: None,
+             "run": lambda command: local_run(command, check=True)}
+    wanted = [node for node in fetch_tree.body
+              if isinstance(node, ast.FunctionDef) and node.name in {
+                  "fetch", "library_path"}]
+    start = fetch_source.index("runtime_root.mkdir(")
+    step = fetch_source[start:fetch_source.index('phase("runtime_ready")')]
+    exec(compile(ast.Module(body=wanted, type_ignores=[]),  # noqa: S102
+                 "<rendered kernel>", "exec"), scope)
+    try:
+        exec(step, scope)  # noqa: S102
+    except subprocess.CalledProcessError as error:
+        return error.cmd[0], set()
+    return scope["server_binary"], {
+        Path(item).name for item in scope["library_path"](folder).split(os.pathsep)}
+
+
+fetched, searched = fetched_runtime(good_digests, root / "fetched")
+check(getattr(fetched, "name", fetched) == "llama-server"
+      and os.access(fetched, os.X_OK)
+      and searched == {name[:12] for name in packages},
+      f"the kernel unpacks both files and searches both for libraries ({fetched}, {searched})")
+for altered in packages:
+    refused, _none = fetched_runtime(
+        {**good_digests, altered: "0" * 64}, root / f"altered-{altered[:6]}")
+    check(refused == "sha256sum",
+          f"a {altered.split('-')[0]} file that is not the pinned one stops the kernel ({refused})")
 
 templates = {
     path.name: path.read_text(encoding="utf-8")
@@ -510,14 +534,14 @@ build_literals = {
 build_literals["cli_kaggle"] = set(re.findall(
     r"[\"']b(\d{5,})", inspect.getsource(cli_kaggle)))
 runtime_templates = [name for name, source in templates.items()
-                     if "llama-cuda-sm" in source]
+                     if "releases/download/" in source and "LLAMA_BUILD" in source]
 check(build_literals["cli_kaggle"] == {BUILD[1:]}
       and not any(tags for name, tags in build_literals.items()
                   if name != "cli_kaggle")
-      and len(runtime_templates) >= 2
+      and runtime_templates
       and all('LLAMA_BUILD = "__LLAMA_BUILD__"' in templates[name]
               for name in runtime_templates)
-      and f'LLAMA_BUILD = "{BUILD}"' in p100_source,
+      and f'LLAMA_BUILD = "{BUILD}"' in fetch_source,
       f"the llama.cpp build is named once and rendered everywhere ({build_literals})")
 
 # A mainline twin lives under a folder and ends in `.gguf_file`. The kernel
@@ -532,7 +556,7 @@ for label, render in (
         ("gpu", lambda folder: cli_kaggle._render_kernel(
             folder, "account/twin", twin_model, "key", False, [])),
         ("weight", lambda folder: cli_kaggle._render_preparation_kernel(
-            folder, "account/twin-weight", "75", twin_model, "account/twin-data"))):
+            folder, "account/twin-weight", twin_model, "account/twin-data"))):
     twin_dir = root / f"twin-{label}"
     twin_dir.mkdir()
     render(twin_dir)
@@ -558,7 +582,7 @@ twin_listing = lambda *_a, **_k: SimpleNamespace(
 twin_verified = None
 try:
     cli_kaggle._verify_asset_dataset(
-        "/fake/kaggle", "owner/isaacli-model-twin", "model", twin_model,
+        "/fake/kaggle", "owner/isaacli-model-twin", twin_model,
         twin_listing, {})
 except RuntimeError as error:
     twin_verified = str(error)
@@ -629,6 +653,42 @@ for label, model in (("split", split_model), ("plain", t4_model)):
                  "--lazy-mode", "on"] if label == "split" else [])
     check(split_scope["server_command"] == expected,
           f"the {label} weight gets its own placement: {split_scope['server_command']}")
+# A draft model and the maker's sampling reach the server's command line, and a
+# model that declares neither starts with the command it always had.
+draft_model = next(model for model in cli_kaggle.models_for_accelerator(
+    "NvidiaTeslaT4") if model.get("draft_file"))
+bare_model = next(model for model in cli_kaggle.models_for_accelerator(
+    "NvidiaTeslaT4") if not {"draft_file", "sampling"} & set(model))
+for label, model in (("draft", draft_model), ("plain", bare_model)):
+    draft_dir = root / f"draft-{label}"
+    draft_dir.mkdir()
+    cli_kaggle._render_kernel(
+        draft_dir, f"account-one/{draft_dir.name}", model, "key", False, [])
+    draft_source = (draft_dir / f"{draft_dir.name}.py").read_text(encoding="utf-8")
+    draft_scope = {"server_command": [], "draft_path": "/tmp/draft.gguf"}
+    for marker in ("DRAFT_FILE", "SAMPLING"):
+        draft_scope[marker] = re.search(
+            rf'^{marker} = "(.*)"$', draft_source, re.M).group(1)
+    exec(re.search(r"^if DRAFT_FILE:\n    # One slot.*?SAMPLING\.split\(\)\)\n",  # noqa: S102
+                   draft_source, re.M | re.S).group(0), draft_scope)
+    command = draft_scope["server_command"]
+    check(command == ([] if label == "plain" else [
+              "-md", "/tmp/draft.gguf", "-ngld", "99", "-np", "1",
+              "--spec-type", "draft-dflash2", "--spec-draft-n-max", "7",
+              "--top-p", "0.95", "--top-k", "64", "--min-p", "0"]),
+          f"the {label} model gets its own draft and sampling: {command}")
+no_draft = {key: value for key, value in draft_model.items() if key != "draft_bytes"}
+check(cli_kaggle._resident_bytes(draft_model)
+      == cli_kaggle._resident_bytes(no_draft) + draft_model["draft_bytes"],
+      "the draft model is billed to the cards along with the weights")
+check(cli_kaggle._replayable_model(draft_model) is None
+      and cli_kaggle._replayable_model(
+          {**draft_model, "draft_file": 'x"\nimport os'}) == "draft_file"
+      and cli_kaggle._replayable_model(
+          {**draft_model, "sampling": {"top_p": "0.9 --rpc x"}}) == "sampling"
+      and cli_kaggle._replayable_model(
+          {**draft_model, "sampling": {"rpc": 1}}) == "sampling",
+      "a remembered draft model is replayed, and an edited one is not")
 split_input, split_near = root / "split-input", root / "split-near"
 split_input.mkdir()
 for name in ("m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "other.gguf"):
@@ -736,14 +796,12 @@ gpu_code = next(path for path in gpu_dir.iterdir() if path.suffix == ".py")
 gpu_source = gpu_code.read_text(encoding="utf-8")
 t4_code = next(path for path in gpu_t4_dir.iterdir() if path.suffix == ".py")
 t4_source = t4_code.read_text(encoding="utf-8")
-check('CUDA_ARCH = "75"' in gpu_source and 'MACHINE_SHAPE = "NvidiaTeslaT4"' in gpu_source
-      and 'CUDA_ARCH = "75"' in t4_source
+check('MACHINE_SHAPE = "NvidiaTeslaT4"' in gpu_source
       and 'MACHINE_SHAPE = "NvidiaTeslaT4"' in t4_source,
-      "the rendered CUDA architecture matches each requested machine shape")
-check('"git", "clone"' in gpu_source and '"curl"' in gpu_source
-      and "huggingface.co" in gpu_source
+      "the rendered kernel names the machine shape it was requested for")
+check('"curl"' in gpu_source and "huggingface.co" in gpu_source
       and "optional_input(MODEL_NAME)" in gpu_source
-      and 'optional_input("llama-server")' in gpu_source,
+      and "cmake" not in gpu_source,
       "the rendered GPU kernel retains the announced self-contained path")
 check("/v1/models" in gpu_source
       and gpu_source.index("/v1/models") < gpu_source.index('"TUNNEL_URL="'),
@@ -1088,42 +1146,12 @@ with redirect_stdout(fresh_output):
 check(fresh_account == "second-account" and "NOTE:" in fresh_output.getvalue(),
       "an account Kaggle cannot attribute anything to is announced, not confirmed")
 
-private_dir = root / "private-dataset"
-private_dir.mkdir()
-(private_dir / "asset.bin").write_bytes(b"asset")
-private_commands = []
-
-
-def private_run(command, **kwargs):
-    private_commands.append(list(map(str, command)))
-    return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-
-cli_kaggle._publish_private_dataset(
-    Path("/fake/kaggle"), private_dir, "owner/private-asset",
-    "private asset", private_run, {})
-private_metadata = json.loads((private_dir / "dataset-metadata.json").read_text())
-check(private_metadata["isPrivate"] is True
-      and all("-u" not in command for command in private_commands),
-      "asset preparation publishes a private dataset and never requests public access")
-
-preparation_dir = root / "preparation-render"
-preparation_dir.mkdir()
-cli_kaggle._render_preparation_kernel(
-    preparation_dir, "owner/prepare", "75")
-preparation_metadata = json.loads(
-    (preparation_dir / "kernel-metadata.json").read_text())
-check(preparation_metadata["enable_gpu"] is False
-      and preparation_metadata["is_private"] is True,
-      "asset compilation runs in a private CPU kernel")
-
 weight_render = root / "weight-render"
 weight_render.mkdir()
 weight_model = cli_kaggle.prepared_models()[0]
 weight_ref = cli_kaggle._asset_refs("owner", weight_model)["model"]
 cli_kaggle._render_preparation_kernel(
-    weight_render, "owner/prepare-weight", weight_model["cuda_arch"],
-    weight_model, weight_ref)
+    weight_render, "owner/prepare-weight", weight_model, weight_ref)
 weight_metadata = json.loads((weight_render / "kernel-metadata.json").read_text())
 weight_code = next(weight_render.glob("*.py")).read_text()
 check(weight_metadata["enable_gpu"] is False
@@ -1245,9 +1273,7 @@ try:
         try:
             cli_kaggle._wait_for_dataset(
                 "/fake/kaggle", "owner/asset", "runner.tar.gz", 900,
-                growing_run, {}, timeout=100, poll=10, stable_polls=6,
-                accept=lambda files: cli_kaggle._runtime_tree_present(
-                    files, "runner"))
+                growing_run, {}, timeout=100, poll=10, stable_polls=6)
         except RuntimeError as error:
             growing_error = str(error)
 finally:
@@ -1259,105 +1285,6 @@ check(growing_error and "owner/asset" in growing_error and clock[0] >= 100
       "a listing still arriving is never cut short, and it is still refused at the end")
 check("{" not in growing_error and "runner/part-" not in growing_error,
       "a timeout that did see a listing still keeps it off the screen")
-
-# And the completion it is waiting for is still accepted through the open tree,
-# which is the shape Kaggle actually exposes after it extracts the archive.
-complete_tree = ("name,size\nrunner/bin/llama-server,17896\n"
-                 "runner/cloudflared-linux-amd64,39763452\n"
-                 "runner/bin/libggml-cuda.so,42\n"
-                 "runner/lib/libcudart.so.12,7\n"
-                 "runner/lib/libcublas.so.12,7\n"
-                 "runner/lib/libcublasLt.so.12,7\n")
-with redirect_stdout(io.StringIO()):
-    accepted_tree = cli_kaggle._wait_for_dataset(
-        "/fake/kaggle", "owner/asset", "runner.tar.gz", 900,
-        lambda *_a, **_k: SimpleNamespace(
-            returncode=0, stdout=complete_tree, stderr=""),
-        {}, timeout=100, poll=10,
-        accept=lambda files: cli_kaggle._runtime_tree_present(files, "runner"))
-check(accepted_tree.get("runner/bin/llama-server") == 17896,
-      "the open tree Kaggle leaves behind is still accepted as ready")
-
-# Every asset each of the four components can be missing from, one at a time.
-# This is the direction that costs GPU quota when it is wrong, so it is checked
-# component by component rather than once.
-required = {
-    "runner/bin/llama-server": 17896,
-    "runner/cloudflared-linux-amd64": 39763452,
-    "runner/bin/libggml-cuda.so": 42,
-    "runner/lib/libcudart.so.12": 7,
-    "runner/lib/libcublas.so.12": 7,
-    "runner/lib/libcublasLt.so.12": 7,
-}
-refused_each = []
-for absent in required:
-    partial = {name: size for name, size in required.items() if name != absent}
-    refused_each.append(not cli_kaggle._runtime_tree_present(partial, "runner"))
-    emptied = dict(required)
-    emptied[absent] = 0
-    refused_each.append(not cli_kaggle._runtime_tree_present(emptied, "runner"))
-check(all(refused_each) and cli_kaggle._runtime_tree_present(required, "runner"),
-      "a runtime missing or emptying any one of its six parts is still refused")
-
-# The runtime of 2026-12-16 was exactly this tree minus cuBLAS: it listed as
-# complete, was attached, and llama-server died loading with
-# `libcublas.so.12: cannot open shared object file`. The name carries the
-# packaging revision, so that asset is never the one looked for again.
-cudart_only = {name: size for name, size in required.items()
-               if "libcublas" not in name}
-check(not cli_kaggle._runtime_tree_present(cudart_only, "runner")
-      and RUNTIME75.endswith(f"{BUILD}-{cli_kaggle.RUNTIME_PACKAGE_REVISION}")
-      and cli_kaggle.RUNTIME_PACKAGE_REVISION != "r1"
-      and cli_kaggle.BINARY_DATASET_SLUGS["75"] != f"isaacli-llama-cuda-sm75-{BUILD}",
-      "a runtime carrying libcudart without cuBLAS is refused, and the broken name is not reused")
-
-# The preparation kernel copies what the build links, read from `ldd`. The
-# function is lifted out of the rendered template and run, so this exercises
-# the code that ships: a real listing is carried under its SONAME, and a build
-# that does not link cuBLAS from the toolkit stops the preparation with the
-# reason instead of publishing a runtime that dies on the card.
-carry_dir = root / "carry-render"
-carry_dir.mkdir()
-cli_kaggle._render_preparation_kernel(carry_dir, "account/prepare", "75")
-carry_source = next(path for path in carry_dir.iterdir()
-                    if path.suffix == ".py").read_text(encoding="utf-8")
-carry_tree = ast.parse(carry_source)
-carry_nodes = [
-    node for node in carry_tree.body
-    if (isinstance(node, ast.FunctionDef) and node.name == "carry_cuda_libraries")
-    or (isinstance(node, ast.Assign)
-        and any(getattr(target, "id", "") == "REQUIRED_CUDA_LIBRARIES"
-                for target in node.targets))]
-carry_namespace = {"shutil": shutil, "Path": Path}
-exec(compile(ast.Module(body=carry_nodes, type_ignores=[]),
-             "<rendered preparation>", "exec"), carry_namespace)
-toolkit = root / "toolkit" / "lib64"
-toolkit.mkdir(parents=True)
-for name in ("libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"):
-    (toolkit / name).write_bytes(name.encode())
-carried_to = root / "carried"
-carried_to.mkdir()
-ldd_listing = (
-    f"\tlinux-vdso.so.1 (0x00007ffd)\n"
-    f"\tlibcudart.so.12 => {toolkit}/libcudart.so.12 (0x1)\n"
-    f"\tlibcublas.so.12 => {toolkit}/libcublas.so.12 (0x2)\n"
-    f"\tlibcublasLt.so.12 => {toolkit}/libcublasLt.so.12 (0x3)\n"
-    f"\tlibcuda.so.1 => not found\n"
-    f"\tlibstdc++.so.6 => /lib/x86_64-linux-gnu/libstdc++.so.6 (0x4)\n")
-carried = carry_namespace["carry_cuda_libraries"](
-    ldd_listing, root / "toolkit", carried_to)
-check(sorted(carried) == ["libcublas.so.12", "libcublasLt.so.12", "libcudart.so.12"]
-      and sorted(path.name for path in carried_to.iterdir()) == sorted(carried),
-      "the preparation carries every toolkit library the build links, and nothing from the system")
-uncarried = ""
-try:
-    carry_namespace["carry_cuda_libraries"](
-        "\n".join(line for line in ldd_listing.splitlines() if "cublas" not in line),
-        root / "toolkit", root / "carried")
-except RuntimeError as error:
-    uncarried = str(error)
-check("libcublas.so" in uncarried and "libcublasLt.so" in uncarried,
-      f"a build that does not link cuBLAS stops the preparation and names it ({uncarried})")
 
 # A kernel's state is not a promise. One that has been RUNNING for longer than
 # the ceiling it was pushed with is stuck, and entering the wait buys four
@@ -1382,7 +1309,7 @@ check(missing_age is None and unlisted_age is None,
 divergent = ""
 try:
     cli_kaggle._verify_asset_dataset(
-        "/fake/kaggle", "owner/asset", "model",
+        "/fake/kaggle", "owner/asset",
         {"file": "asset.bin", "model_bytes": 5},
         lambda *_a, **_k: SimpleNamespace(
             returncode=0, stdout="name,size\nasset.bin,4\n", stderr=""), {})
@@ -1391,211 +1318,36 @@ except RuntimeError as error:
 check("expected 5" in divergent and "got 4" in divergent,
       "a same-name dataset with a divergent file is refused")
 
-# Kaggle extracts tar.gz files during publication. A prepared runtime therefore
-# appears as an open tree, and its files can span more than the default page of
-# 20 entries. Both pages must be read and the files the kernel actually uses
-# must prove that the asset is complete.
-runtime_pages = []
+# A dataset can list more files than one page holds, and the weight can be on
+# the second one.
+listing_pages = []
 
 
-def extracted_runtime_run(command, **_kwargs):
-    runtime_pages.append(list(command))
-    root = f"{RUNTIME75}"
-    if "--page-token" not in command:
-        return SimpleNamespace(
-            returncode=0,
-            stdout=("name,size\n"
-                    f"{root}/bin/llama-server,17896\n"
-                    f"{root}/bin/libggml-cuda.so,61121376\n"),
-            stderr="Next Page Token = second-page\n")
+def paged_run(command, **_kwargs):
+    listing_pages.append(list(command))
+    first = "--page-token" not in command
     return SimpleNamespace(
         returncode=0,
-        stdout=("name,size\n"
-                f"{root}/cloudflared-linux-amd64,39799316\n"
-                f"{root}/lib/libcudart.so,728800\n"
-                f"{root}/lib/libcublas.so.12,102500000\n"
-                f"{root}/lib/libcublasLt.so.12,491200000\n"), stderr="")
+        stdout="name,size\nreadme.md,3\n" if first else "name,size\nasset.bin,5\n",
+        stderr="Next Page Token = second-page\n" if first else "")
 
 
 cli_kaggle._verify_asset_dataset(
-    "/fake/kaggle", f"owner/isaacli-{RUNTIME75}", "binary", {},
-    extracted_runtime_run, {})
-
-# The wait that precedes that verification asked for the archive by name, and
-# Kaggle had already opened it, so a finished build spent the whole timeout and
-# was reported as a failure. Measured on 2026-09-06 against a real prepared
-# runtime: the tree was complete and the archive was absent. Both directions are
-# proved here, because a wait that accepts anything is the same defect inverted.
-runtime_root = f"{RUNTIME75}"
-complete_tree = ("name,size\n"
-                 f"{runtime_root}/bin/llama-server,17896\n"
-                 f"{runtime_root}/bin/libggml-cuda.so,61158240\n"
-                 f"{runtime_root}/cloudflared-linux-amd64,39763452\n"
-                 f"{runtime_root}/lib/libcudart.so,728800\n"
-                 f"{runtime_root}/lib/libcublas.so.12,102500000\n"
-                 f"{runtime_root}/lib/libcublasLt.so.12,491200000\n")
-# Same tree with the tunnel binary missing, which the GPU kernel needs to
-# publish its URL at all.
-partial_tree = ("name,size\n"
-                f"{runtime_root}/bin/llama-server,17896\n"
-                f"{runtime_root}/bin/libggml-cuda.so,61158240\n"
-                f"{runtime_root}/lib/libcudart.so,728800\n")
-accept_tree = (lambda files:
-               cli_kaggle._runtime_tree_present(files, runtime_root))
-tree_monotonic = cli_kaggle.time.monotonic
-tree_sleep = cli_kaggle.time.sleep
-tree_clock = [0.0]
-try:
-    cli_kaggle.time.monotonic = lambda: tree_clock[0]
-    cli_kaggle.time.sleep = lambda seconds: tree_clock.__setitem__(
-        0, tree_clock[0] + seconds)
-    opened = cli_kaggle._wait_for_dataset(
-        "/fake/kaggle", f"owner/isaacli-{RUNTIME75}",
-        f"{runtime_root}.tar.gz", 161292699,
-        lambda *_a, **_k: SimpleNamespace(
-            returncode=0, stdout=complete_tree, stderr=""),
-        {}, timeout=5, poll=1, accept=accept_tree)
-    incomplete = ""
-    try:
-        cli_kaggle._wait_for_dataset(
-            "/fake/kaggle", f"owner/isaacli-{RUNTIME75}",
-            f"{runtime_root}.tar.gz", 161292699,
-            lambda *_a, **_k: SimpleNamespace(
-                returncode=0, stdout=partial_tree, stderr=""),
-            {}, timeout=3, poll=1, accept=accept_tree)
-    except RuntimeError as error:
-        incomplete = str(error)
-finally:
-    cli_kaggle.time.monotonic = tree_monotonic
-    cli_kaggle.time.sleep = tree_sleep
-check(opened.get(f"{runtime_root}/bin/llama-server") == 17896
-      and f"{runtime_root}.tar.gz" not in opened,
-      "the wait accepts the tree Kaggle opened, instead of the archive it removed")
-check(bool(incomplete) and runtime_root in incomplete,
-      f"a runtime tree missing the tunnel binary still times out: {incomplete[:70]}")
-
-# The two checks above prove the wait, and a wait that is never handed the
-# predicate is exactly the defect that shipped. So drive the preparation itself
-# against a dataset that lists only the opened tree, and let it fail the way it
-# failed on 2026-09-06 if the call site forgets to say what its asset looks like.
-def prepared_runtime_run(command, **_kwargs):
-    text = " ".join(str(part) for part in command)
-    if "kernels push" in text:
-        return SimpleNamespace(returncode=0, stdout="pushed", stderr="")
-    if "kernels status" in text:
-        return SimpleNamespace(
-            returncode=0, stdout="KernelWorkerStatus.COMPLETE", stderr="")
-    if "kernels output" in text:
-        target = Path(command[command.index("-p") + 1])
-        target.mkdir(parents=True, exist_ok=True)
-        (target / f"{runtime_root}.tar.gz").write_bytes(b"archive")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-    if "datasets create" in text:
-        return SimpleNamespace(returncode=0, stdout="created", stderr="")
-    if "datasets files" in text:
-        # Kaggle opened the archive, so it is gone and only the tree remains.
-        return SimpleNamespace(returncode=0, stdout=complete_tree, stderr="")
-    return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-
-prepare_monotonic = cli_kaggle.time.monotonic
-prepare_sleep = cli_kaggle.time.sleep
-prepare_clock = [0.0]
-prepared = {}
-prepare_error = ""
-try:
-    cli_kaggle.time.monotonic = lambda: prepare_clock[0]
-    cli_kaggle.time.sleep = lambda seconds: prepare_clock.__setitem__(
-        0, prepare_clock[0] + seconds)
-    prepared = cli_kaggle._prepare_assets(
-        "/fake/kaggle", "owner",
-        {"cuda_arch": "75", "alias": "qwen38-27b",
-         "file": "weights.gguf", "model_bytes": 5, "name": "model"},
-        {"model": "owner/isaacli-model-qwen38-27b"},
-        lambda _prompt: "n", prepared_runtime_run, {})
-except RuntimeError as error:
-    prepare_error = str(error)
-finally:
-    cli_kaggle.time.monotonic = prepare_monotonic
-    cli_kaggle.time.sleep = prepare_sleep
-check(prepared.get("binary") == f"owner/isaacli-{RUNTIME75}"
-      and not prepare_error,
-      f"preparing a runtime succeeds when Kaggle lists only the opened tree: {prepare_error[:70]}")
-check(len(runtime_pages) == 2
-      and runtime_pages[0][-2:] == ["--page-size", "200"]
-      and runtime_pages[1][-2:] == ["--page-token", "second-page"],
-      f"an extracted runtime is verified across every dataset page: {runtime_pages}")
+    "/fake/kaggle", "owner/asset", {"file": "asset.bin", "model_bytes": 5},
+    paged_run, {})
+check(len(listing_pages) == 2
+      and listing_pages[0][-2:] == ["--page-size", "200"]
+      and listing_pages[1][-2:] == ["--page-token", "second-page"],
+      f"a weight is looked for across every dataset page: {listing_pages}")
 check(not cli_kaggle._push_succeeded(SimpleNamespace(
           returncode=0, stdout="could not be added to the kernel", stderr="")),
       "a zero-exit push that refuses a dataset source is still a failure")
 
-# Half an hour of compiling lands in the account before the wait even starts.
-# When something after that fails, a message that does not name what was
-# published reads as work to redo, and that is how a finished runtime got
-# thrown away. The dataset here lists a tree that is real but incomplete, so
-# publication succeeded and the wait cannot.
-def orphan_runtime_run(command, **_kwargs):
-    text = " ".join(str(part) for part in command)
-    if "kernels status" in text:
-        return SimpleNamespace(
-            returncode=0, stdout="KernelWorkerStatus.COMPLETE", stderr="")
-    if "kernels output" in text:
-        target = Path(command[command.index("-p") + 1])
-        target.mkdir(parents=True, exist_ok=True)
-        (target / f"{runtime_root}.tar.gz").write_bytes(b"archive")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-    if "datasets files" in text:
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"name,size\n{runtime_root}/bin/llama-server,17896\n",
-            stderr="")
-    return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-
-orphan_screen = io.StringIO()
-orphan_error = ""
-prepare_monotonic = cli_kaggle.time.monotonic
-prepare_sleep = cli_kaggle.time.sleep
-orphan_clock = [0.0]
-try:
-    cli_kaggle.time.monotonic = lambda: orphan_clock[0]
-    cli_kaggle.time.sleep = lambda seconds: orphan_clock.__setitem__(
-        0, orphan_clock[0] + seconds)
-    with redirect_stdout(orphan_screen):
-        cli_kaggle._prepare_assets(
-            "/fake/kaggle", "owner",
-            {"cuda_arch": "75", "alias": "qwen38-27b",
-             "file": "weights.gguf", "model_bytes": 5, "name": "model"},
-            {"model": "owner/isaacli-model-qwen38-27b"},
-            lambda _prompt: "n", orphan_runtime_run, {})
-except RuntimeError as error:
-    orphan_error = str(error)
-finally:
-    cli_kaggle.time.monotonic = prepare_monotonic
-    cli_kaggle.time.sleep = prepare_sleep
-
-# Compared against the rendered catalogue sentence, not against the ref: the
-# live progress line carries the ref too, so asserting the ref alone passed
-# with the sentence deleted.
-orphan_sentence = cli_i18n.t(
-    "cli.kaggle.prepare.published_anyway",
-    ref=f"owner/isaacli-{RUNTIME75}")
-check(bool(orphan_error)
-      and orphan_sentence.split(".")[0] in orphan_screen.getvalue()
-      and orphan_clock[0] < cli_kaggle.DATASET_READY_TIMEOUT_SECONDS,
-      "a failure after publishing names what is already in the account, and fails early")
-check("{" not in orphan_error and "llama-server" not in orphan_error,
-      "that failure names the asset rather than reciting the listing")
-
-# Coverage, which is the thing that was missing when this defect shipped: the
-# archive question was taught to one of the two places that ask it. Every
-# listing of a remote asset has to come from `_dataset_files`, and every
-# judgement about whether a runtime is complete from `_runtime_tree_present`,
-# so teaching one of them cannot leave a sibling behind.
+# Every listing of a remote asset has to come from `_dataset_files`, so teaching
+# one of the places that ask cannot leave a sibling behind.
 kaggle_tree = ast.parse((HERE.parent / "tool_harness" / "cli_kaggle.py").read_text(
     encoding="utf-8"))
 listing_callers = set()
-tree_callers = set()
 for node in ast.walk(kaggle_tree):
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         continue
@@ -1603,12 +1355,8 @@ for node in ast.walk(kaggle_tree):
         if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name):
             if inner.func.id == "_dataset_files":
                 listing_callers.add(node.name)
-            if inner.func.id == "_runtime_tree_present":
-                tree_callers.add(node.name)
 check(listing_callers == {"_wait_for_dataset", "_verify_asset_dataset"},
       f"every remote asset listing goes through one function: {sorted(listing_callers)}")
-check(tree_callers == {"_verify_asset_dataset", "_prepare_assets"},
-      f"what counts as a complete runtime is decided in one place: {sorted(tree_callers)}")
 
 owned_sources = [HERE.parent / "tool_harness", HERE]
 forbidden_hits = []
@@ -1744,167 +1492,80 @@ check(purge_code == 0 and calls == [
 ], "the explicit Kaggle purge validates, removes Kaggle, then purges isaacli data")
 
 # ----------------------------------------------------------------------
-# Preparing the reusable assets on its own, which is the step that costs
-# nothing and until now could only be reached by starting the step that costs
-# hours. What is checked is the effect: every kernel this command pushes has to
-# declare no accelerator, and no GPU kernel may be pushed at all.
+# Preparing the weight on its own, which is the step that costs nothing and
+# until now could only be reached by starting the step that costs hours. What
+# is checked is the effect: the kernel this command pushes has to declare no
+# accelerator, the weight must never cross this machine, and nothing is pushed
+# when the answer is no or when the weight is already there.
 # ----------------------------------------------------------------------
-prepare_file = root / "prepare" / "config.json"
-add_account(prepare_file, "preparer", "prepare-key")
-prepare_pushes = []
-prepare_datasets = []
-prepare_paths = []
 prepared_model = cli_kaggle.prepared_models()[0]
-prepared_refs = cli_kaggle._asset_refs("preparer", prepared_model)
-prepared_archive = prepared_refs["binary"].split("/", 1)[1].replace("isaacli-", "")
+prepared_ref = cli_kaggle._asset_refs("preparer", prepared_model)["model"]
 
 
-def prepare_run(command, check=False, capture_output=False, text=False, env=None,
-                **kwargs):
-    parts = list(map(str, command))
-    joined = " ".join(parts)
-    if " quota" in joined:
-        return SimpleNamespace(returncode=0, stdout=REAL_QUOTA_TABLE, stderr="")
-    if "config view" in joined:
-        return SimpleNamespace(returncode=0, stdout="username: preparer\n", stderr="")
-    if "kernels list" in joined or "datasets list" in joined:
-        return SimpleNamespace(returncode=0, stdout="ref,title\npreparer/x,X\n", stderr="")
-    if "kernels push" in joined:
-        folder = Path(parts[parts.index("-p") + 1])
-        prepare_paths.append(folder)
-        prepare_pushes.append(json.loads(
-            (folder / "kernel-metadata.json").read_text()))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-    if "kernels status" in joined:
-        return SimpleNamespace(
-            returncode=0, stdout="KernelWorkerStatus.COMPLETE", stderr="")
-    if "kernels output" in joined:
-        # The real command writes the archive the CPU kernel produced, named
-        # for the architecture that kernel was told to compile for.
-        folder = Path(parts[parts.index("-p") + 1])
-        (folder / f"{prepared_archive}.tar.gz").write_bytes(b"runtime")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-    if "datasets files" in joined:
-        ref = parts[parts.index("files") + 1]
-        if ref == prepared_refs["binary"]:
-            return SimpleNamespace(
-                returncode=0,
-                stdout=f"name,size\n{prepared_archive}.tar.gz,7\n", stderr="")
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"name,size\n{prepared_model['file']},{prepared_model['model_bytes']}\n",
-            stderr="")
-    if "datasets create" in joined:
-        folder = Path(parts[parts.index("-p") + 1])
-        prepare_datasets.append((
-            json.loads((folder / "dataset-metadata.json").read_text()),
-            sorted(path.name for path in folder.iterdir()),
-        ))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-    return SimpleNamespace(returncode=0, stdout="", stderr="")
+def run_preparation(name, answers, owned=""):
+    prepare_file = root / name / "config.json"
+    add_account(prepare_file, "preparer", "prepare-key")
+    calls, pushes = [], []
+
+    def prepare_run(command, **_kwargs):
+        parts = list(map(str, command))
+        calls.append(parts)
+        joined = " ".join(parts)
+        answer = ""
+        if " quota" in joined:
+            answer = REAL_QUOTA_TABLE
+        elif "config view" in joined:
+            answer = "username: preparer\n"
+        elif "datasets list" in joined or "kernels list" in joined:
+            answer = f"ref,title\npreparer/x,X\n{owned}"
+        elif "kernels push" in joined:
+            folder = Path(parts[parts.index("-p") + 1])
+            pushes.append(json.loads(
+                (folder / "kernel-metadata.json").read_text()))
+        elif "kernels status" in joined:
+            if not pushes:
+                return SimpleNamespace(
+                    returncode=1, stdout="", stderr="404 Not Found")
+            answer = "KernelWorkerStatus.COMPLETE"
+        elif "datasets files" in joined:
+            answer = (f"name,size\n{prepared_model['file']},"
+                      f"{prepared_model['model_bytes']}\n")
+        return SimpleNamespace(returncode=0, stdout=answer, stderr="")
+
+    replies = iter(answers)
+    with redirect_stdout(io.StringIO()) as output:
+        code = cli_kaggle.run_prepare_assets(
+            input_fn=lambda _prompt: next(replies), run_fn=prepare_run,
+            which_fn=lambda _name: "/fake/kaggle", config_file=prepare_file,
+            home_dir=home,
+        )
+    return code, calls, pushes, output.getvalue(), config.load(prepare_file)
 
 
-# "1" selects the account, "1" the model, "y" confirms preparation, "n" declines
-# publishing the weight, which is the part that downloads gigabytes locally.
-prepare_answers = iter(["1", "1", "y", "n"])
-prepare_output = io.StringIO()
-with redirect_stdout(prepare_output):
-    prepare_code = cli_kaggle.run_prepare_assets(
-        input_fn=lambda _prompt: next(prepare_answers), run_fn=prepare_run,
-        which_fn=lambda _name: "/fake/kaggle", config_file=prepare_file,
-        home_dir=home,
-    )
-prepare_metadata, prepare_files = prepare_datasets[0] if prepare_datasets else ({}, [])
+# "1" selects the account, "1" the model, "y" confirms, once.
+(prepare_code, prepare_calls, prepare_pushes, prepare_text,
+ prepare_config) = run_preparation("prepare", ["1", "1", "y"])
 check(prepare_code == 0 and len(prepare_pushes) == 1
       and prepare_pushes[0]["enable_gpu"] is False
       and prepare_pushes[0]["enable_tpu"] is False
+      and prepare_pushes[0]["is_private"] is True
       and "machine_shape" not in prepare_pushes[0],
-      "preparing assets pushes one kernel and it asks for no accelerator")
-check(len(prepare_datasets) == 1 and prepare_metadata["isPrivate"] is True
-      and prepare_metadata["id"] == prepared_refs["binary"]
-      and f"{prepared_archive}.tar.gz" in prepare_files,
-      "the compiled CUDA runtime is published as a private dataset of that account")
-check(config.load(prepare_file).get("default_profile") is None
-      and not (config.load(prepare_file).get("kaggle") or {}).get("kernels"),
-      "preparation leaves no endpoint behind, because it never started a server")
-
-# The plan is the thing being consented to, so it has to name the steps that
-# will really run. With the runtime already published, announcing a CPU kernel
-# promises work that is skipped, and the run must not push one either.
-partial_file = root / "partial" / "config.json"
-add_account(partial_file, "preparer", "prepare-key")
-partial_pushes = []
-
-
-def partial_run(command, check=False, capture_output=False, text=False, env=None,
-                **kwargs):
-    parts = list(map(str, command))
-    joined = " ".join(parts)
-    if "kernels push" in joined:
-        partial_pushes.append(parts)
-    if "datasets list" in joined:
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"ref,title\n{prepared_refs['binary']},Runtime\n", stderr="")
-    return prepare_run(command, check, capture_output, text, env, **kwargs)
-
-
-# "1" account, "1" model, "n" declines, so nothing is built and only the plan
-# that was going to be carried out is on screen.
-partial_answers = iter(["1", "1", "n"])
-with redirect_stdout(io.StringIO()) as partial_output:
-    partial_code = cli_kaggle.run_prepare_assets(
-        input_fn=lambda _prompt: next(partial_answers), run_fn=partial_run,
-        which_fn=lambda _name: "/fake/kaggle", config_file=partial_file,
-        home_dir=home,
-    )
-partial_text = partial_output.getvalue()
-check(partial_code == 130 and not partial_pushes
-      and prepared_refs["binary"] in partial_text
-      and f"{units.gib(prepared_model['model_bytes'])} GiB" in partial_text,
-      "the plan names only the assets that are actually missing: "
-      f"code={partial_code}, pushes={partial_pushes}, output={partial_text!r}")
-
-# The weight is downloaded and published inside a private CPU kernel. The local
-# process writes only the small notebook and metadata, and waits for Kaggle to
-# expose the exact remote file before recording success.
-space_calls = []
-space_pushed = [False]
-
-
-def space_run(command, check=False, capture_output=False, text=False, env=None,
-              **kwargs):
-    parts = list(map(str, command))
-    space_calls.append(parts)
-    joined = " ".join(parts)
-    if "kernels push" in joined:
-        space_pushed[0] = True
-    if "kernels status" in joined and space_pushed[0]:
-        return SimpleNamespace(returncode=0, stdout="KernelWorkerStatus.COMPLETE", stderr="")
-    if "kernels status" in joined:
-        return SimpleNamespace(returncode=1, stdout="", stderr="404 Not Found")
-    if "datasets files" in joined:
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"name,size\n{prepared_model['file']},{prepared_model['model_bytes']}\n",
-            stderr="")
-    return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-
-with tempfile.TemporaryDirectory() as rendered_weight:
-    result = cli_kaggle._prepare_assets(
-        "/fake/kaggle", "preparer", prepared_model, {"binary": "x"},
-        lambda _prompt: "y", space_run, {},
-    )
-check(result["model"] == prepared_refs["model"]
-      and any("kernels" in parts and "push" in parts for parts in space_calls)
-      and not any(parts and parts[0] == "curl" for parts in space_calls)
-      and any("datasets files" in " ".join(parts) for parts in space_calls),
+      "preparing the weight pushes one private kernel and it asks for no accelerator")
+check(f"{units.gib(prepared_model['model_bytes'])} GiB" in prepare_text
+      and prepared_ref in prepare_text
+      and not any(parts[0] == "curl" for parts in prepare_calls)
+      and any("datasets files" in " ".join(parts) for parts in prepare_calls),
       "the weight crosses only Hugging Face and Kaggle, then its remote file is verified")
-check(all(Path(path).is_relative_to(config.cache_path()) for path in prepare_paths)
-      and prepare_paths
-      and Path(cli_kaggle._scratch_root()) == config.cache_path(),
-      "the CUDA runtime staging follows the cache location, not system temporary memory")
+check(prepare_config.get("default_profile") is None
+      and not (prepare_config.get("kaggle") or {}).get("kernels"),
+      "preparation leaves no endpoint behind, because it never started a server")
+declined_code, _calls, declined_pushes, _text, _config = run_preparation(
+    "declined", ["1", "1", "n"])
+owned_code, _calls, owned_pushes, owned_text, _config = run_preparation(
+    "owned", ["1", "1"], owned=f"{prepared_ref},Weight\n")
+check(declined_code == 130 and not declined_pushes
+      and owned_code == 0 and not owned_pushes and prepared_ref in owned_text,
+      "nothing is pushed when the answer is no, or when the weight is already there")
 
 # Uninstalling has to reach the account, not only the disk. A kernel left in a
 # Kaggle account can still be spending quota, and the credential that could
@@ -3601,28 +3262,18 @@ check(cli_kaggle._asset_refs("owner", catalogued)["model"]
 # the user's account, and it substitutes into a bare literal exactly like the GPU
 # one. Rendering was described as the single point every value passes through,
 # and this path was not going through it.
-hostile_arch_dir = root / "preparation-hostile"
-hostile_arch_dir.mkdir()
+hostile_weight_dir = root / "preparation-hostile"
+hostile_weight_dir.mkdir()
+hostile_refused = False
 try:
     cli_kaggle._render_preparation_kernel(
-        hostile_arch_dir, "owner/prepare",
-        '75"\n__import__("os").system("id")\n#')
-except (RuntimeError, ValueError):
-    prepared_source = None
-else:
-    prepared_source = (hostile_arch_dir / "prepare.py").read_text(encoding="utf-8")
-prepared_planted = bool(prepared_source) and any(
-    isinstance(node, kernel_ast.Call) and isinstance(node.func, kernel_ast.Name)
-    and node.func.id == "__import__"
-    for node in kernel_ast.walk(kernel_ast.parse(prepared_source)))
-check(prepared_source is None or not prepared_planted,
-      "a hostile architecture cannot become code inside the preparation kernel")
-plain_arch_dir = root / "preparation-plain"
-plain_arch_dir.mkdir()
-cli_kaggle._render_preparation_kernel(plain_arch_dir, "owner/prepare", "75")
-check('CUDA_ARCH = "75"' in
-      (plain_arch_dir / "prepare.py").read_text(encoding="utf-8"),
-      "an ordinary architecture still renders into the preparation kernel")
+        hostile_weight_dir, "owner/prepare",
+        dict(prepared_model, file='x"\n__import__("os").system("id")\n#'),
+        "owner/data")
+except RuntimeError:
+    hostile_refused = True
+check(hostile_refused and not any(hostile_weight_dir.iterdir()),
+      "a hostile file name cannot become code inside the preparation kernel")
 
 # The saved preference replays a dict straight from config.json, which is a file
 # a person edits. Nothing between the file and `curl`, a path join and a kernel
@@ -3636,7 +3287,7 @@ sane_model = {
     "machine_shape": "NvidiaTeslaT4", "cuda_arch": "75", "gpu_count": 2,
 }
 hostile_preferences = [
-    ("cuda_arch", '75"\n__import__("os").system("id")\n#'),
+    ("machine_shape", 'T4"\n__import__("os").system("id")\n#'),
     ("file", "../../../../etc/isaacli-escaped.gguf"),
     ("file_url", "file:///etc/passwd"),
     ("model_bytes", "large"),
@@ -3917,7 +3568,7 @@ check("[phase]" not in timed_screen.getvalue() and "epoch=" not in timed_screen.
 # The two ends agree on the format: the stamp the rendered kernel prints is
 # run here and read back with the client's own pattern, and every phase the
 # task asks for is stamped somewhere in the kernel.
-phase_tree = ast.parse(p100_source)
+phase_tree = ast.parse(gpu_source)
 phase_nodes = [node for node in phase_tree.body
                if isinstance(node, ast.FunctionDef) and node.name == "phase"]
 phase_scope = {"time": time, "SCRIPT_STARTED": time.time() - 3}
@@ -3927,7 +3578,7 @@ phase_out = io.StringIO()
 with redirect_stdout(phase_out):
     phase_scope["phase"]("weight_ready", "bytes=5")
 read_back = cli_kaggle.PHASE_PATTERN.match(phase_out.getvalue().strip())
-stamped_phases = set(re.findall(r'^\s*phase\("([a-z_]+)"', p100_source, re.M))
+stamped_phases = set(re.findall(r'^\s*phase\("([a-z_]+)"', gpu_source, re.M))
 check(read_back is not None and read_back.group(1) == "weight_ready"
       and abs(float(read_back.group(2)) - time.time()) < 60
       and stamped_phases >= {"script_started", "runtime_ready", "weight_ready",
@@ -4296,7 +3947,7 @@ check(-1 < before_call < server_start < loaded_call < url_publish,
 # all. It runs before the server starts, so an exception inside it would end a
 # kernel that has already been pushed and paid for out of a weekly allowance.
 report_source = measured[measured.index("def report_vram"):]
-report_source = report_source[:report_source.index("\narchive = ")]
+report_source = report_source[:report_source.index("\ndef fetch(")]
 report_scope = {"subprocess": subprocess}
 exec(compile(report_source, "gpu-server-report", "exec"), report_scope)
 
@@ -5073,7 +4724,7 @@ for _model in cli_kaggle.prepared_models():
     _refs = cli_kaggle._asset_refs("someone", _model)
     _asset = _refs["model"].split("/", 1)[-1]
     _kernel = cli_kaggle._preparation_slug(_asset)
-    if _kernel == _asset or _kernel == _refs["binary"].split("/", 1)[-1]:
+    if _kernel == _asset:
         _collisions.append(_model.get("alias"))
 for _alias, _override in cli_kaggle.MODEL_DATASET_SLUGS.items():
     if cli_kaggle._preparation_slug(_override) == _override:
