@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Offline checks for `isaacli agent` and the virtual machine it works in.
+
+The tools are unconfined by design, so the first thing proved is where they
+refuse to exist. No model is ever reached from here, and the only commands the
+shell tool is given are echo, sleep and head. The machine itself is libvirt's
+and is not started.
+"""
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from contextlib import redirect_stdout
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tool_harness"))
+
+import agent
+import cli
+import cli_vm
+import computer
+import config
+import tools
+
+failures = []
+
+
+def check(condition, description):
+    print(f"[{'ok    ' if condition else 'FAILED'}] {description}")
+    if not condition:
+        failures.append(description)
+
+
+def offered():
+    return {item["function"]["name"] for item in tools.SCHEMA}
+
+
+root = Path(tempfile.mkdtemp(prefix="isaacli-computer-"))
+tools.SANDBOX_ROOT = root
+
+# --- where it refuses to exist -------------------------------------------------
+
+computer.MARKER = root / "marker"
+before = offered()
+try:
+    computer.enable(True)
+    refused = False
+except PermissionError:
+    refused = True
+check(refused and offered() == before and "shell" not in tools.IMPLS,
+      "without the machine's marker no unconfined tool is registered")
+
+# If the refusal ever broke, this stops the run before any session exists.
+real_cli, cli.IsaacCLI = cli.IsaacCLI, None
+with redirect_stdout(io.StringIO()) as screen:
+    try:
+        code = cli.main(["agent", "hello"])
+    except TypeError:
+        code = "went on"
+cli.IsaacCLI = real_cli
+check(code == 1 and "isaacli vm create" in screen.getvalue(),
+      f"`isaacli agent` outside the machine stops and says how to build it ({code})")
+
+computer.MARKER.write_text("x")
+real_run = subprocess.run
+subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 1)
+marker_only = computer.refusal()
+subprocess.run = real_run
+check(marker_only is not None, "the marker alone is not enough: it must be a virtual machine")
+
+# --- what the model is offered inside it ----------------------------------------
+
+computer.refusal = lambda: None
+computer.enable(True)
+check({"shell", "screenshot", "mouse", "keyboard", "browser_open"} <= offered()
+      and not {"run_command", "fetch_url"} & offered(),
+      "inside it the shell, the screen and the browser replace the confined command")
+check(all(name in tools.IMPLS for name in offered()), "every tool offered can be called")
+computer.enable(False)
+check("shell" in offered() and not {"screenshot", "mouse", "keyboard"} & offered(),
+      "a model that cannot see is not offered the screen")
+computer.enable(True)
+check(len(offered()) == len(tools.SCHEMA), "enabling twice offers each tool once")
+
+# --- the shell --------------------------------------------------------------------
+
+result = tools.execute("shell", json.dumps({"cmd": "echo a | tr a b; exit 3"}))
+check("\nb\n" in result and result.endswith("(exit code: 3)"),
+      "a pipe runs and the exit code comes back")
+check(not cli._changing_tool_succeeded("shell", "", result), "a non-zero exit is a failure")
+started = time.monotonic()
+result = computer.shell("sleep 8 &")
+check(time.monotonic() - started < 5 and "(exit code: 0)" in result,
+      "a program left in the background does not hold the answer")
+started = time.monotonic()
+result = computer.shell("sleep 9.73 | cat", timeout=1)
+alive = subprocess.run(["pgrep", "-fx", "sleep 9.73"], stdout=subprocess.DEVNULL,
+                       check=False).returncode == 0
+check("TIMED OUT" in result and time.monotonic() - started < 5 and not alive,
+      "a command past its time ends with everything it started")
+result = computer.shell("head -c 3000000 /dev/zero | tr '\\0' x; echo END")
+check(len(result) < 60_000 and "END" in result and "left out" in result,
+      f"three megabytes of output reach the model cut, with the end kept ({len(result)})")
+
+# --- pictures ---------------------------------------------------------------------
+
+messages = [{"role": "user", "content": "hi"}] + [
+    {"role": "tool", "tool_call_id": str(n), "content": f"s{n}",
+     "_image": f"data:image/jpeg;base64,{n}"} for n in range(5)]
+sent = agent._messages_for_openai(messages)
+shown = [m["content"][1]["image_url"]["url"][-1] for m in sent
+         if isinstance(m["content"], list)]
+check(shown == ["2", "3", "4"], f"only the last screens are sent ({shown})")
+check(all(not key.startswith("_") for m in sent for key in m), "no private key is sent")
+check(agent.estimate_tokens(messages) >= 5 * agent.IMAGE_TOKENS,
+      "a picture counts against the window")
+
+answers = [{"role": "assistant", "content": "", "tool_calls": [
+    {"id": "1", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}}]},
+    {"role": "assistant", "content": "done"}]
+seen = []
+
+
+def fake_api(model, msgs, **keywords):
+    seen.append(agent._messages_for_openai(msgs))
+    return dict(answers[len(seen) - 1])
+
+
+def fake_screenshot():
+    computer._images[:] = ["data:image/jpeg;base64,AAAA"]
+    return "OK: the screen"
+
+
+tools.IMPLS["screenshot"] = fake_screenshot
+real_api, agent.call_api = agent.call_api, fake_api
+agent.run("look", "m", verbose=False, provider={"provider": "openai_compatible"}, history=[])
+agent.call_api = real_api
+last = seen[-1][-1]
+check(isinstance(last["content"], list) and last["content"][1]["type"] == "image_url"
+      and last["content"][0]["text"].startswith("OK: the screen"),
+      "the picture a tool took reaches the model with that tool's answer")
+check(computer.take_image() is None, "and it is attached once")
+
+try:
+    from PIL import Image
+except ImportError:
+    # Pillow is only installed inside the machine. A stand-in with the same
+    # three members keeps the arithmetic checked everywhere.
+    class Image:
+        def __init__(self, size):
+            self.size, (self.width, self.height) = size, size
+
+        def new(_mode, size):
+            return Image(size)
+
+        def resize(self, size):
+            return Image(size)
+
+        def convert(self, _mode):
+            return self
+
+        def save(self, *_arguments, **_keywords):
+            pass
+computer._keep(Image.new("RGB", (2560, 1440)))
+check(computer.take_image().startswith("data:image/jpeg;base64,"), "the screen leaves as a picture")
+clicked = []
+computer.SETTLE_SECONDS = 0
+computer.screenshot = lambda: "OK: the screen"
+real_x, computer._x = computer._x, lambda *a: clicked.append(a) or "1920 1080"
+computer.mouse("click", 38, 125)
+corner = computer.mouse("move", 1000, 1000)
+moves = [call[-2:] for call in clicked if call[1] == "mousemove"]
+before = len(clicked)
+off = computer.mouse("click", 1200, 5)
+computer._x = real_x
+check(moves == [("73", "135"), ("1919", "1079")],
+      f"a point from 0 to 1000 lands on the real pixel ({moves})")
+check(off.startswith("ERROR") and len(clicked) == before,
+      "a point off the screen is refused and nothing is clicked")
+
+# --- the machine --------------------------------------------------------------------
+
+remote = {"base_url": "https://x.modal.direct/v1", "credential": "modal"}
+local = {"base_url": "http://127.0.0.1:8081/v1", "autostart": {}}
+data = {"default_profile": "local", "profiles": {
+    "local": local, "blind": remote, "seeing": {**remote, "vision": True}}}
+check(cli_vm.pick_profile(data) == "seeing",
+      "the machine gets a model it can reach, one that sees first")
+for wanted, stored in (("local", data), (None, {"profiles": {"local": local}})):
+    try:
+        cli_vm.pick_profile(stored, wanted)
+        stopped = False
+    except RuntimeError:
+        stopped = True
+    check(stopped, f"a model on this computer is refused ({wanted or 'the only one'})")
+
+handed = []
+real = (config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout)
+config.load = lambda *a: data
+config.load_secret = lambda name, *a: f"secret of {name}"
+cli_vm._ssh = lambda *command: ["true"]
+cli_vm._checkout = lambda: b""
+subprocess.run = lambda command, **k: (
+    handed.append(k["input"]) or subprocess.CompletedProcess(command, 0, "", ""))
+with redirect_stdout(io.StringIO()):
+    cli_vm.update()
+subprocess.run = real_run
+config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout = real
+taken = json.loads(handed[-1])
+check(list(taken["config.json"]["profiles"]) == ["seeing"]
+      and taken["secrets.json"] == {"modal": "secret of modal"},
+      "only the chosen profile and its own key go into the machine")
+
+with tarfile.open(fileobj=io.BytesIO(cli_vm._checkout())) as archive:
+    inside = archive.getnames()
+tracked = subprocess.run(["git", "-C", str(HERE.parent), "ls-files"], check=True,
+                         capture_output=True, text=True).stdout.splitlines()
+check("tool_harness/computer.py" in inside and set(inside) <= set(tracked),
+      f"the copy of the program carries tracked files only ({len(inside)})")
+
+real_run_vm, cli_vm._run = cli_vm._run, lambda *a, **k: subprocess.CompletedProcess(
+    a, 0, "ipv4 192.168.122.90/24\nipv4 192.168.122.91/24\n", "")
+real_connect = cli_vm.socket.create_connection
+
+
+def only_the_second(address, timeout=None):
+    if address[0].endswith(".90"):
+        raise OSError("No route to host")
+    return io.BytesIO()
+
+
+cli_vm.socket.create_connection = only_the_second
+found = cli_vm._address()
+cli_vm.socket.create_connection, cli_vm._run = real_connect, real_run_vm
+check(found == "192.168.122.91", f"of two addresses the one that answers is used ({found})")
+
+commands = []
+
+
+def off_until_started(*command, **keywords):
+    commands.append(command[:2])
+    on = ("virsh", "start") in commands
+    return subprocess.CompletedProcess(command, 0, "running\n" if on else "shut off\n", "")
+
+
+real_guest, cli_vm._guest = cli_vm._guest, lambda *a, **k: subprocess.CompletedProcess(a, 0)
+cli_vm._run = off_until_started
+answered = cli_vm._answers()() and cli_vm._answers()()
+cli_vm._run, cli_vm._guest = real_run_vm, real_guest
+check(answered and commands.count(("virsh", "start")) == 1,
+      "a machine left off by its own reboot is turned on again, once")
+
+seed = cli_vm.cloud_init("ssh-ed25519 AAAA isaacli-vm\n")
+check(seed.startswith("#cloud-config\n")
+      and not any(mark in seed for mark in ("@KEY@", "@LOCALE@", "@KEYBOARD@", "@TIMEZONE@")),
+      "the installation file has no placeholder left")
+check("/etc/isaacli-vm" in seed, "the machine is built with the marker the agent looks for")
+
+if failures:
+    print(f"\n{len(failures)} check(s) failed")
+    sys.exit(1)
+print("\nall agent checks passed")

@@ -1,0 +1,15 @@
+<!-- The agent reaches the internet and nothing at home: not the router, not
+     other computers, and of the host only DNS, DHCP and the replies to its own
+     SSH connection. -->
+<filter name='isaacli-no-lan' chain='root'>
+  <uuid>0e43f084-ec5b-46ec-b058-6f3487046bca</uuid>
+  <rule action='accept' direction='out' priority='100'><udp dstportstart='67'/></rule>
+  <rule action='accept' direction='out' priority='100'><udp dstipaddr='@GATEWAY@' dstportstart='53'/></rule>
+  <rule action='accept' direction='out' priority='100'><tcp dstipaddr='@GATEWAY@' dstportstart='53'/></rule>
+  <rule action='accept' direction='in' priority='100'><tcp srcipaddr='@GATEWAY@' dstportstart='22'/></rule>
+  <rule action='drop' direction='out' priority='200'><all dstipaddr='10.0.0.0' dstipmask='8'/></rule>
+  <rule action='drop' direction='out' priority='200'><all dstipaddr='172.16.0.0' dstipmask='12'/></rule>
+  <rule action='drop' direction='out' priority='200'><all dstipaddr='192.168.0.0' dstipmask='16'/></rule>
+  <rule action='drop' direction='out' priority='200'><all dstipaddr='169.254.0.0' dstipmask='16'/></rule>
+  <rule action='accept' direction='inout' priority='500'><all/></rule>
+</filter>

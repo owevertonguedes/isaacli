@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover - optional dependency
     KeyBindings = None
 
 import agent
+import computer
 import config
 import context_budget
 import debug
@@ -146,12 +147,16 @@ _MUTATION_REQUEST = re.compile(
 )
 
 
+# The confined command, and the one that is a real shell inside the machine.
+COMMAND_TOOLS = {"run_command", "shell"}
+
+
 def _asks_for_mutation(request):
     return bool(_MUTATION_REQUEST.search(request))
 
 
 def _changing_tool_call(name, args):
-    if name in agent.CHANGING_TOOLS:
+    if name in agent.CHANGING_TOOLS or name in computer.ACTING:
         return True
     if name != "run_command":
         return False
@@ -163,11 +168,10 @@ def _changing_tool_call(name, args):
 
 
 def _changing_tool_succeeded(name, _args, result):
-    if name in agent.CHANGING_TOOLS:
-        return result.startswith("OK:")
-    if name == "run_command":
+    if name in COMMAND_TOOLS:
         return _exit_code(result) == 0
-    return False
+    return (name in agent.CHANGING_TOOLS or name in computer.ACTING) and (
+        result.startswith("OK:"))
 
 
 def _exit_code(result):
@@ -558,12 +562,13 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             data = json.loads(args) if isinstance(args, str) else (args or {})
         except json.JSONDecodeError:
             data = {}
-        if name == "run_command":
+        if name in COMMAND_TOOLS:
             cmd = data.get("cmd", args)
             print(_color(f"$ {cmd}", "tool"), flush=True)
             self._output_block = True
             self._log("tool_start", name=name, cmd=cmd)
-            return self._approve_and_run(cmd)
+            # The machine is what contains `shell`, so it is not asked about.
+            return self._approve_and_run(cmd) if name == "run_command" else None
         summary = json.dumps(data, ensure_ascii=False) if data else str(args)
         print(_color(f"[{name}] → {summary[:180]}", "tool"), flush=True)
         self._output_block = True
@@ -652,7 +657,7 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         return execution.run_command(cmd, authorized=True)
 
     def _tool_after(self, name, args, result, via):
-        if name == "run_command":
+        if name in COMMAND_TOOLS:
             try:
                 data = json.loads(args) if isinstance(args, str) else (args or {})
             except json.JSONDecodeError:
@@ -717,7 +722,13 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             self._log("error", error=error)
             return 1
         self._log("user", content=request)
-        asked_for_mutation = _asks_for_mutation(request)
+        asked_for_mutation = _asks_for_mutation(request) and not computer.active
+        if computer.active:
+            # The model may have been changed since the last question.
+            computer.enable(self.provider.get("vision"))
+            if not computer.vision:
+                for message in self.history:
+                    message.pop("_image", None)
         commands_before = len(self.commands)
         self._turn_start = time.monotonic()
         try:
@@ -943,7 +954,10 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             self.ask(text)
 
 
-_COMMAND_SUBCOMMANDS = {"setup", "install", "uninstall", "kaggle", "modal"}
+_COMMAND_SUBCOMMANDS = {"setup", "install", "uninstall", "kaggle", "modal", "vm",
+                        "agent"}
+# A task on a whole computer is many small steps: look, act, look again.
+AGENT_MAX_STEPS = 150
 
 
 def _color_command(command):
@@ -1083,6 +1097,19 @@ def main(argv=None):
         config_data = config.empty_config()
     set_language(config_data.get("language"))
 
+    if arguments and arguments[0] == "vm":
+        import cli_vm
+        return cli_vm.run(arguments[1:])
+    agent_requested = bool(arguments and arguments[0] == "agent")
+    if agent_requested:
+        reason = computer.refusal()
+        if reason:
+            say(t(reason))
+            return 1
+        # Before a saved conversation is loaded, since its instructions depend
+        # on which tools exist.
+        computer.enable(False)
+        arguments = arguments[1:]
     setup_requested = bool(arguments and arguments[0] == "setup")
     install_requested = bool(arguments and arguments[0] == "install")
     uninstall_requested = bool(arguments and arguments[0] == "uninstall")
@@ -1157,7 +1184,8 @@ def main(argv=None):
     ap.add_argument("--workspace", "--dir", default=os.getcwd())
     # The step-limit message tells the user to raise the ceiling with this
     # exact flag, so hiding it from --help made the program contradict itself.
-    ap.add_argument("--max-steps", type=int, default=12,
+    ap.add_argument("--max-steps", type=int,
+                    default=AGENT_MAX_STEPS if agent_requested else 12,
                     help=t("cli.args.max_steps"))
     # Registered so --help documents it; the value is already applied above,
     # because the flag was removed from the list before any parsing.
@@ -1202,6 +1230,9 @@ def main(argv=None):
                 "cli.uninstall.purge_warning"
             )
             say(t(warning_key))
+            import cli_vm
+            if cli_vm.exists():
+                say(t("cli.vm.purge_note"))
             try:
                 confirmation = input(wrap_text(t("cli.uninstall.confirm")))
             except (EOFError, KeyboardInterrupt):
@@ -1309,6 +1340,8 @@ def main(argv=None):
     else:
         _model_name, model_profile = config.profile_for_model(config_data, model)
     thinking = (model_profile or {}).get("thinking")
+    if agent_requested:
+        computer.enable((model_profile or {}).get("vision"))
 
     workspace = resumed["workspace"] if resumed else args.workspace
     cli = IsaacCLI(

@@ -32,6 +32,30 @@ Purge refuses to run while another isaacli session is active. Ollama removal
 also refuses package-managed or otherwise unrecognised installations, which
 must be removed through the package manager that owns them.
 
+## Agent in a virtual machine
+
+`isaacli agent` works like a person at a computer: it runs any command, installs programs, browses in Chrome and, with a model that sees images, looks at the screen and uses the mouse and the keyboard. Those tools have no sandbox around them, so they only exist inside a virtual machine that isaacli builds. Anywhere else the command refuses to start, and the ordinary `isaacli` keeps its sandbox and its approvals.
+
+```bash
+isaacli vm create     # build it, once: Ubuntu 26.04 LTS with Xfce and Chrome
+isaacli vm            # open its window in Virtual Machine Manager
+```
+
+isaacli opens by itself in a terminal on that desktop. You type there, watch what it does, and can take the mouse and the keyboard at any moment: to log in somewhere, to correct something, or to do a step yourself. Ctrl+C interrupts it.
+
+| Command | What it does |
+|---|---|
+| `isaacli vm create [profile]` | builds the machine; needs libvirt (`virsh`), `virt-install`, `virt-manager` and `xorriso` |
+| `isaacli vm update [profile]` | copies this version of isaacli and one model profile into it |
+| `isaacli vm shell [command]` | a shell inside, or one command |
+| `isaacli vm stop` | shuts it down |
+| `isaacli vm reset` | goes back to how it was built, losing what was done since |
+| `isaacli vm remove` | deletes it, its disk and its key |
+
+What the machine can reach is limited on purpose. It has the internet, but not your router, the other devices at home or this computer, and no folder is shared. One model profile and the single key it uses are copied in; every other key and cloud login stays outside. The agent has administrator rights in there, so treat that key, and any account you log into in its Chrome, as something it can use. It is told to stop and ask before paying, publishing or sending, which is an instruction to a model and not a barrier.
+
+The machine takes 4 GB of memory while it is on, and its disk grows with use up to 60 GB. The model has to be reachable over the internet, such as one from `isaacli modal`.
+
 ## Modal GPU
 
 Run `isaacli modal` to serve a model from a GPU rented by the second on [Modal](https://modal.com). The command finds your Modal CLI or offers one only isaacli uses, signs in, asks for the card, the model and the context, and shows the hourly price before creating anything. It then stores the weight in your account from a machine without GPU, publishes a private llama-server and saves a profile.

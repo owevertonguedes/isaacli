@@ -23,6 +23,7 @@ class ProvidersMixin:
             "provider_name": item.get("provider_name") or "API",
             "base_url": item.get("base_url"),
             "api_key": config.load_secret(item.get("credential"), secret_path),
+            "vision": bool(item.get("vision")),
         }
         # Optional {"cmd": [...], "health_url": "..."}: lets isaacli start and
         # stop this server the way it already does for Ollama, instead of only

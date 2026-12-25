@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - optional dependency
     Completer = object
     Completion = None
 
+import computer
 import config
 import terminal_ui
 import tools
@@ -377,6 +378,8 @@ class CommandsMixin:
 
         names = [s["function"]["name"] for s in tools.SCHEMA]
         say(t("cli.tools.list", names=", ".join(names)))
+        if computer.active:
+            return
         say(t("cli.tools.terminal", names=", ".join(sorted(execution.ALLOWED))))
         say(t("cli.tools.git", names=", ".join(sorted(execution.GIT_ALLOWED))))
 

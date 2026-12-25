@@ -30,8 +30,10 @@ isaacli (launcher)
      -> setup_ollama.py (models, context, effort and API keys)
      -> cli_kaggle.py (Kaggle CLI lifecycle, explicit kernel push and URL discovery)
      -> cli_modal.py (Modal CLI, server deploy and removal)
+     -> cli_vm.py (the virtual machine `isaacli agent` runs in)
      -> agent.py (loop: messages -> model -> tool calls -> model)
         -> tools.py (schemas and tools)
+           -> computer.py (only inside that machine: shell, screen and browser)
            -> execution.py (no-shell command, allowlist, approval and bwrap)
               -> seccomp_filter.py (the BPF filter bwrap loads)
      -> terminal_ui.py (alternate screen and selectors)
@@ -64,6 +66,8 @@ worked on.
 | `tool_harness/installation.py` | per-user launcher install, uninstall and explicitly confirmed purge | It never removes a launcher owned by another checkout or an unrecognised Ollama installation. |
 | `tool_harness/cli_kaggle.py` | installs a private Kaggle CLI, stores and manually selects multiple accounts, reports per-account quota, prepares the weight as a private account-owned dataset, pushes a generated kernel, discovers the tunnel and saves a profile | Setup, `isaacli kaggle`, `/model` and `/kaggle` call this one flow. Every Kaggle command receives the selected `KAGGLE_CONFIG_DIR`; kernels and assets stay scoped to that account. |
 | `tool_harness/cli_modal.py` | installs a private Modal CLI, stores the weight, deploys `contrib/modal/gpu_server.py`, saves a profile with a fixed address, takes the servers down | It only stops or deletes apps named `isaacli-*`, the `isaacli-weights` volume and its own proxy key. Waiting for a machine that is off is `agent._urlopen_api` retrying a 503, and only from `*.modal.direct`. |
+| `tool_harness/computer.py` | the tools of `isaacli agent`: unconfined shell, screen, mouse, keyboard and Chrome over CDP | `enable` refuses unless `/etc/isaacli-vm` exists and `systemd-detect-virt --vm` agrees. The virtual machine is the containment, so nothing here may be registered outside it. Playwright runs in its own thread, because its event loop would break the input line. |
+| `tool_harness/cli_vm.py` | builds, opens, updates, resets and removes the virtual machine from `contrib/vm/` | One name for everything it creates. No shared folder, one profile and one key copied in, and the `isaacli-no-lan` filter keeps the guest off the home network and off this computer. |
 | `tool_harness/i18n.py`, `locales/` | every user-facing string, in English and Portuguese | A new key has to exist in both catalogs, with the same placeholders. |
 | `tool_harness/model_catalog.json` | reviewed Ollama and Kaggle candidates with public evidence, measurements taken here and exact GGUF metadata; the offline seed | It does not represent installed models. The model screens also read the SWE-bench Verified and SWE-bench Pro leaderboards on Hugging Face live (`model_discovery.leaderboard_evidence`), so a new model reaches the list without a catalog edit; a catalog entry stays the authority for the model it names. |
 
@@ -299,6 +303,9 @@ may stop fitting entirely in the GPU.
 
 ## Safety invariants any reorganisation must preserve
 
+- everything below holds for `isaacli`. `isaacli agent` replaces `run_command`
+  with a real shell and has a different boundary, the virtual machine, so its
+  tools must stay impossible to register anywhere else;
 - one program per execution, with no shell;
 - the workspace as the boundary for files and commands;
 - approval before unauthorised mutations, and an explicit warning when the

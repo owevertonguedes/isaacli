@@ -19,6 +19,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
+import computer
 import config
 import context_budget
 import debug
@@ -113,11 +114,20 @@ CONTEXT_INPUT_SHARE = 0.75
 COMPACTED_PREFIX = "... ISAACLI COMPACTED THIS RESULT"
 
 
+# What one screen costs the window: measured 2026-12-25 on Muse Glimmer 1.5 with
+# a 1280x800 picture, 1.1 thousand tokens.
+IMAGE_TOKENS = 1100
+# An older screen shows a desktop that no longer exists.
+IMAGES_KEPT = 3
+
+
 def estimate_tokens(messages):
     """A cheap upper hand on how much of the window these messages occupy."""
     chars = 0
     for msg in messages:
         chars += len(msg.get("content") or "")
+        if msg.get("_image"):
+            chars += IMAGE_TOKENS * CHARS_PER_TOKEN
         for tc in msg.get("tool_calls") or []:
             arguments = (tc.get("function") or {}).get("arguments")
             chars += len(arguments if isinstance(arguments, str)
@@ -290,6 +300,7 @@ def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
         if len(summary) >= len(content):
             continue
         msg["content"] = summary
+        msg.pop("_image", None)
         # The measured base still counts what this message used to be, so the
         # saving is subtracted from it rather than the whole thing recounted
         # from characters, which would throw the one real number away.
@@ -334,6 +345,10 @@ def _messages_for_ollama(messages):
 
 def _messages_for_openai(messages):
     out = json.loads(json.dumps(messages))
+    for msg in [msg for msg in out if msg.get("_image")][-IMAGES_KEPT:]:
+        msg["content"] = [
+            {"type": "text", "text": msg.get("content") or ""},
+            {"type": "image_url", "image_url": {"url": msg["_image"]}}]
     for msg in out:
         for key in list(msg):
             if key.startswith("_"):
@@ -1286,11 +1301,19 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
                 )
                 if succeeded:
                     successful_changes += 1
-            note = ("" if changing and succeeded else
+            note = ("" if computer.active or (changing and succeeded) else
                     FAILED_CHANGE_NOTE if changing else READ_ONLY_RESULT_NOTE)
             model_result = result if not note else f"{result}\n\n{note}"
-            msgs.append({"role": "tool", "tool_call_id": c.get("id", name),
-                         "content": model_result})
+            answer = {"role": "tool", "tool_call_id": c.get("id", name),
+                      "content": model_result}
+            image = computer.take_image()
+            if image:
+                answer["_image"] = image
+                # Only the last few are ever sent, so only those are kept.
+                for older in [msg for msg in msgs
+                              if msg.get("_image")][:-(IMAGES_KEPT - 1)]:
+                    del older["_image"]
+            msgs.append(answer)
 
     # The final answer is what the user reads, so it says what happened and what
     # to do about it. "(step limit reached)" read like a truncated answer or a
