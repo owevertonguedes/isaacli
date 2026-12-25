@@ -110,6 +110,24 @@ def _announce_rate_limit_preemptive(seconds):
 agent.RATE_LIMIT_PREEMPTIVE_NOTICE = _announce_rate_limit_preemptive
 
 
+def _announce_cold_start(waited, said={}):
+    """Say once that a machine is starting, and again each minute it takes.
+
+    A minute is already past a normal start, so what the later lines report is
+    the provider looking for a free card.
+    """
+    minute = int(waited // 60)
+    if (waited < agent.COLD_START_POLL or waited < said.get("waited", 0)
+            or minute != said.get("minute")):
+        key = "cli.api.cold_start" if minute == 0 else "cli.api.cold_start_slow"
+        print("\r\033[2K" + wrap_text(_color(t(key, minutes=minute), "warn")),
+              flush=True)
+    said.update(waited=waited, minute=minute)
+
+
+agent.COLD_START_NOTICE = _announce_cold_start
+
+
 _MUTATION_ACTION = (
     r"(?:apag(?:ue|ar)|delet(?:e|ar)|remov(?:a|er)|exclu(?:a|ir)|"
     r"cri(?:e|ar)|edit(?:e|ar)|alter(?:e|ar)|modifi(?:que|car)|"
@@ -925,7 +943,7 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             self.ask(text)
 
 
-_COMMAND_SUBCOMMANDS = {"setup", "install", "uninstall", "kaggle"}
+_COMMAND_SUBCOMMANDS = {"setup", "install", "uninstall", "kaggle", "modal"}
 
 
 def _color_command(command):
@@ -1078,12 +1096,17 @@ def main(argv=None):
     kaggle_stop = (
         kaggle_requested and arguments[1:] == ["--stop"]
     )
+    modal_requested = bool(arguments and arguments[0] == "modal")
+    modal_stop = modal_requested and arguments[1:] == ["--stop"]
     purge_requested = uninstall_requested and arguments[1:] == ["--purge"]
     ollama_purge_requested = (
         uninstall_requested and arguments[1:] == ["--purge", "--ollama"]
     )
     kaggle_purge_requested = (
         uninstall_requested and arguments[1:] == ["--purge", "--kaggle"]
+    )
+    modal_purge_requested = (
+        uninstall_requested and arguments[1:] == ["--purge", "--modal"]
     )
     # Each third-party dependency gets its own explicit flag rather than being
     # swept up by --purge. Removing somebody's llama.cpp because they asked to
@@ -1108,10 +1131,15 @@ def main(argv=None):
             _print_commands_help(t("cli.kaggle.usage"))
             return 2
         arguments = []
+    elif modal_requested:
+        if len(arguments) > 1 and not modal_stop:
+            _print_commands_help(t("cli.modal.usage"))
+            return 2
+        arguments = []
     elif uninstall_requested:
         if len(arguments) > 1 and not (
             purge_requested or ollama_purge_requested or kaggle_purge_requested
-            or llamacpp_purge_requested
+            or llamacpp_purge_requested or modal_purge_requested
         ):
             _print_commands_help(t("cli.uninstall.usage"))
             return 2
@@ -1157,13 +1185,20 @@ def main(argv=None):
         if kaggle_prepare_assets:
             return setup_ollama.run_prepare_assets()
         return setup_ollama.run_kaggle(validation_cpu=kaggle_cpu_validation)
+    if modal_requested:
+        if modal_stop:
+            import cli_modal
+            return cli_modal.run_stop()
+        import setup_ollama
+        return setup_ollama.run_modal()
     if uninstall_requested:
         if (purge_requested or ollama_purge_requested or kaggle_purge_requested
-                or llamacpp_purge_requested):
+                or llamacpp_purge_requested or modal_purge_requested):
             warning_key = (
                 "cli.uninstall.ollama.warning" if ollama_purge_requested else
                 "cli.uninstall.kaggle.warning" if kaggle_purge_requested else
                 "cli.uninstall.llamacpp.warning" if llamacpp_purge_requested else
+                "cli.uninstall.modal.warning" if modal_purge_requested else
                 "cli.uninstall.purge_warning"
             )
             say(t(warning_key))
@@ -1204,9 +1239,17 @@ def main(argv=None):
             llamacpp_code = _uninstall_managed_llamacpp()
             if llamacpp_code != 0:
                 return llamacpp_code
+        if modal_purge_requested:
+            uninstall_code = _uninstall_launcher(purge=True, check_only=True)
+            if uninstall_code != 0:
+                return uninstall_code
+            import cli_modal
+            modal_code = cli_modal.uninstall()
+            if modal_code != 0:
+                return modal_code
         return _uninstall_launcher(
             purge=purge_requested or ollama_purge_requested or kaggle_purge_requested
-            or llamacpp_purge_requested,
+            or llamacpp_purge_requested or modal_purge_requested,
         )
     if not args.request:
         _ensure_command_menu()

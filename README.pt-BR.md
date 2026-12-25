@@ -33,7 +33,7 @@ Nada chega a um modelo remoto a menos que você configure um, e leituras da web 
 
 ## Começando
 
-Requer Python 3.10+ e `bwrap` (`bubblewrap`). Um motor não é pré-requisito: o setup lista as quatro origens e cada linha diz o que esta máquina já tem. O [Ollama](https://ollama.com) é usado onde estiver instalado, o isaacli instala o llama.cpp por você e serve um GGUF que você já tenha, e as outras duas origens são remotas.
+Requer Python 3.10+ e `bwrap` (`bubblewrap`). Um motor não é pré-requisito: o setup lista as cinco origens e cada linha diz o que esta máquina já tem. O [Ollama](https://ollama.com) é usado onde estiver instalado, o isaacli instala o llama.cpp por você e serve um GGUF que você já tenha, e as outras três origens são remotas.
 
 ```bash
 git clone <url-do-repositorio>
@@ -41,13 +41,15 @@ cd isaacli
 ./isaacli install
 
 isaacli setup
-isaacli kaggle
+isaacli modal    # ou: isaacli kaggle
 isaacli
 ```
 
 A instalação adiciona um link do usuário em `~/.local/bin`; não precisa de `sudo` nem sobrescreve um comando existente. O launcher também funciona em terminais Flatpak, como o VS Code do Flathub, executando no host onde ficam o Ollama e as dependências do sandbox.
 
-O setup escolhe idioma da interface, motor, modelo, contexto e esforço de raciocínio. O motor pode ser um modelo local no Ollama com chamada de ferramenta nativa, um arquivo GGUF desta máquina servido pelo llama.cpp (que o isaacli instala no diretório do seu usuário se você não o tiver), um endpoint configurável compatível com OpenAI ou a integração guiada com GPU do Kaggle. Chaves de API ficam fora do workspace em um arquivo de segredos com modo `0600`.
+O setup escolhe idioma da interface, motor, modelo, contexto e esforço de raciocínio. O motor pode ser um modelo local no Ollama com chamada de ferramenta nativa, um arquivo GGUF desta máquina servido pelo llama.cpp (que o isaacli instala no diretório do seu usuário se você não o tiver), um endpoint configurável compatível com OpenAI, uma GPU alugada por segundo na Modal ou a integração guiada com GPU do Kaggle. Chaves de API ficam fora do workspace em um arquivo de segredos com modo `0600`.
+
+Na Modal a máquina só existe enquanto você pergunta: ela se desliga depois de dois minutos de silêncio e a próxima pergunta a traz de volta. O plano grátis inclui crédito mensal de GPU e cobra no cartão o que passar dele. [GPU da Modal](docs/USAGE.md#modal-gpu) cobre custo, limites e remoção.
 
 Uma sessão do Kaggle gasta quota por relógio de parede enquanto o kernel está vivo, então o isaacli assume a vida inteira do kernel que ele mesmo subiu: cada envio com GPU é confirmado naquele momento com um teto que você escolhe, fechar o programa encerra esse kernel, e o `isaacli kaggle --stop` encerra uma sessão de fora. O Kaggle é um serviço de terceiros cujas sessões podem cair, e seus termos não foram feitos pensando em notebooks como servidores persistentes de API. [GPU do Kaggle](docs/USAGE.md#kaggle-gpu) cobre contas, quota, assets preparados e remoção.
 

@@ -24,12 +24,23 @@ Removal has three deliberately separate levels:
 | `isaacli uninstall --purge` | command, configuration, API keys, permissions, sessions, feedback and runtime state | Ollama, its models and the clone |
 | `isaacli uninstall --purge --ollama` | everything above plus a recognised official Linux Ollama installation, its service, models and user data | the clone |
 | `isaacli uninstall --purge --kaggle` | everything in purge plus a Kaggle CLI installed by isaacli and Kaggle authentication files | existing third-party Kaggle installations, remote kernels and the clone |
+| `isaacli uninstall --purge --modal` | everything in purge plus the Modal CLI installed by isaacli and, if you confirm, the servers, weights and key isaacli created in the account | a Modal CLI or sign-in you already had, anything else in the account and the clone |
 | `isaacli uninstall --purge --llamacpp` | everything in purge plus a llama.cpp installed by isaacli | a llama.cpp you installed yourself, model weights, Ollama and the clone |
 
 The two purge forms require the exact confirmation displayed by the command.
 Purge refuses to run while another isaacli session is active. Ollama removal
 also refuses package-managed or otherwise unrecognised installations, which
 must be removed through the package manager that owns them.
+
+## Modal GPU
+
+Run `isaacli modal` to serve a model from a GPU rented by the second on [Modal](https://modal.com). The command finds your Modal CLI or offers one only isaacli uses, signs in, asks for the card, the model and the context, and shows the hourly price before creating anything. It then stores the weight in your account from a machine without GPU, publishes a private llama-server and saves a profile.
+
+The address never changes, so the profile stays good. The machine turns itself off after 120 seconds without a question and the next question turns it on again; isaacli waits for it and says so. On 2026-12-25 an L40S answered 20 to 25 seconds after being asked to start, with a 26 GB weight. How long Modal takes to find a free card varies: an L4 requested the same day had not arrived after three minutes, and is not offered. What the model already read is saved when the machine turns off and loaded when it returns: with a 7,012-token prompt, 7,007 came from that copy. Two sessions can use it at once; their questions are answered in turn. A model that publishes an image projector is served with it.
+
+Modal's free plan includes US$30 of compute a month and asks for a payment card. Past the credit it charges that card up to the limit in [Usage & billing](https://modal.com/settings/usage), so set that limit first. The credit does not cover Modal's own per-token Model APIs, which is why isaacli publishes a server instead of using one.
+
+`isaacli modal --stop` takes the servers down and forgets their profiles; the weights stay stored, so publishing again is quick. The server is [gpu_server.py](../contrib/modal/gpu_server.py).
 
 ## Kaggle GPU
 

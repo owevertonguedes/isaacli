@@ -17,6 +17,7 @@ import re
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
 
 import config
 import context_budget
@@ -390,6 +391,14 @@ RATE_LIMIT_MAX_WAIT = 90.0
 # Set by the CLI so the wait shows up on screen instead of looking like a freeze.
 RATE_LIMIT_NOTICE = None
 RATE_LIMIT_PREEMPTIVE_NOTICE = None
+# A Modal server with no machine up refuses the request with 503 and starts one
+# because of it. The refusal is the machine arriving, so the same request goes
+# again until it is there. Any other host's 503 is still an error.
+COLD_START_HOST_SUFFIX = ".modal.direct"
+COLD_START_MAX_WAIT = 900.0
+COLD_START_POLL = 2.0
+# Called with the seconds waited so far, before every new try.
+COLD_START_NOTICE = None
 _RATE_LIMITS = {}
 
 
@@ -506,13 +515,23 @@ def _rate_limit_wait(e):
 
 def _urlopen_api(payload, api_key, base_url, timeout=600):
     _wait_for_rate_limit_capacity(payload, base_url)
-    for attempt in range(1, RATE_LIMIT_RETRIES + 1):
+    host = urllib.parse.urlsplit(str(base_url)).hostname or ""
+    started = time.monotonic()
+    attempt = 1
+    while True:
         try:
             response = urllib.request.urlopen(
                 _api_request(payload, api_key, base_url), timeout=timeout)
             _remember_rate_limit_headers(response, payload, base_url)
             return response
         except urllib.error.HTTPError as e:
+            waited = time.monotonic() - started
+            if (e.code == 503 and host.endswith(COLD_START_HOST_SUFFIX)
+                    and waited < COLD_START_MAX_WAIT):
+                if COLD_START_NOTICE:
+                    COLD_START_NOTICE(waited)
+                time.sleep(COLD_START_POLL)
+                continue
             delay = _rate_limit_wait(e) if e.code == 429 else None
             if (delay is None or delay > RATE_LIMIT_MAX_WAIT
                     or attempt == RATE_LIMIT_RETRIES):
@@ -522,6 +541,7 @@ def _urlopen_api(payload, api_key, base_url, timeout=600):
             # A whole second of margin: the announced window is the provider's
             # estimate, and coming back early spends another 429.
             time.sleep(delay + 1)
+            attempt += 1
 
 
 def _reasoning_effort_rejected(error_text):

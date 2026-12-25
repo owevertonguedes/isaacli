@@ -46,6 +46,7 @@ COMMANDS = (
     ("/workspace", "cli.cmd.workspace"),
     ("/model", "cli.cmd.model"),
     ("/kaggle", "cli.cmd.kaggle"),
+    ("/modal", "cli.cmd.modal"),
     ("/permissions", "cli.cmd.permissions"),
     ("/mode", "cli.cmd.mode"),
     ("/config", "cli.cmd.config"),
@@ -234,10 +235,12 @@ class CommandsMixin:
                 say(t("cli.model.set", model=self.model, source=source))
                 self.announce_model_change()
             return True
-        if cmd == "/kaggle":
+        if cmd in ("/kaggle", "/modal"):
             import setup_ollama
 
-            code = setup_ollama.run_kaggle(config_file=self.config_file)
+            launch = (setup_ollama.run_kaggle if cmd == "/kaggle"
+                      else setup_ollama.run_modal)
+            code = launch(config_file=self.config_file)
             if code == 0:
                 try:
                     data = config.load(self.config_file)
@@ -256,7 +259,7 @@ class CommandsMixin:
                     # the same kernel, and the last one out is what ends it.
                     if cli_kaggle.hold_profile_session(name, self.config_file):
                         self.kaggle_profile = name
-                    self._log("meta", event="kaggle", profile=name,
+                    self._log("meta", event=cmd[1:], profile=name,
                               model=self.model, thinking=self.thinking)
                     self.redraw_session(
                         t("cli.setup.profile_loaded", name=name, model=self.model))

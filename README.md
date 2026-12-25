@@ -33,7 +33,7 @@ Nothing reaches a remote model unless you configure one, and web reads use expli
 
 ## Quickstart
 
-Requires Python 3.10+ and `bwrap` (`bubblewrap`). An engine is not a prerequisite: setup lists all four sources and each line says what this machine already has. [Ollama](https://ollama.com) is used where it is installed, isaacli can install llama.cpp for you and serve a GGUF you already have, and the other two sources are remote.
+Requires Python 3.10+ and `bwrap` (`bubblewrap`). An engine is not a prerequisite: setup lists all five sources and each line says what this machine already has. [Ollama](https://ollama.com) is used where it is installed, isaacli can install llama.cpp for you and serve a GGUF you already have, and the other three sources are remote.
 
 ```bash
 git clone <repository-url>
@@ -41,13 +41,15 @@ cd isaacli
 ./isaacli install
 
 isaacli setup
-isaacli kaggle
+isaacli modal    # or: isaacli kaggle
 isaacli
 ```
 
 Installation adds a per-user link in `~/.local/bin`; it needs no `sudo` and does not overwrite an existing command. The launcher also works from Flatpak terminals such as VS Code from Flathub by running on the host, where Ollama and the sandbox dependencies live.
 
-Setup selects the interface language, engine, model, context and reasoning effort. The engine can be a local Ollama model with native tool calling, a GGUF file on this machine served through llama.cpp (which isaacli installs into your own directory if you do not have it), a configurable OpenAI-compatible endpoint, or the guided Kaggle GPU integration. API keys are stored outside the workspace in a `0600` secrets file.
+Setup selects the interface language, engine, model, context and reasoning effort. The engine can be a local Ollama model with native tool calling, a GGUF file on this machine served through llama.cpp (which isaacli installs into your own directory if you do not have it), a configurable OpenAI-compatible endpoint, a GPU rented by the second on Modal, or the guided Kaggle GPU integration. API keys are stored outside the workspace in a `0600` secrets file.
+
+On Modal the machine exists only while you are asking: it turns itself off after two minutes of silence and the next question brings it back. Its free plan includes monthly GPU credit and bills your card past it. [Modal GPU](docs/USAGE.md#modal-gpu) covers cost, limits and removal.
 
 A Kaggle session costs quota by wall clock for as long as its kernel is alive, so isaacli takes responsibility for the whole life of the one it started: every GPU push is confirmed at that moment with a ceiling you choose, closing the program ends that kernel, and `isaacli kaggle --stop` ends one from outside. Kaggle is a third-party service whose sessions can stop, and its terms were not designed around notebooks as persistent API servers. [Kaggle GPU](docs/USAGE.md#kaggle-gpu) covers accounts, quota, prepared assets and removal.
 

@@ -103,6 +103,24 @@ ACCELERATORS = {
         "column": "T4 x2",
         "bandwidth_gbs": hardware.gpu_bandwidth("Tesla T4"),
     },
+    # Rented by the second from Modal, and read by cli_modal. They live here
+    # because fit, context and the model screen look a card up by this key.
+    # Prices are the ones on modal.com/pricing on 2026-12-25, GPU alone.
+    "Modal-A10": {
+        "label": "A10 24 GB", "vram_mb": 23028,
+        "overhead_mb": hardware.overhead_mb(1), "gpu_count": 1,
+        "column": "A10", "bandwidth_gbs": None, "usd_per_hour": 0.99,
+    },
+    "Modal-L40S": {
+        "label": "L40S 48 GB", "vram_mb": 46068,
+        "overhead_mb": hardware.overhead_mb(1), "gpu_count": 1,
+        "column": "L40S", "bandwidth_gbs": None, "usd_per_hour": 1.99,
+    },
+    "Modal-A100-80GB": {
+        "label": "A100 80 GB", "vram_mb": 81920,
+        "overhead_mb": hardware.overhead_mb(1), "gpu_count": 1,
+        "column": "A100-80GB", "bandwidth_gbs": None, "usd_per_hour": 2.69,
+    },
 }
 ACCELERATOR_PREFERENCE = ("NvidiaTeslaP100", "NvidiaTeslaT4")
 # The llama.cpp release every kernel runs, as upstream publishes it. While

@@ -497,8 +497,8 @@ try:
     bare_entries, _bare_notes = setup_ollama._detect_engines(
         pt, which_fn=lambda _name: None)
     bare_keys = [key for key, _label in bare_entries]
-    check(bare_keys == ["llamacpp", "ollama", "api", "kaggle"],
-          f"the four sources are offered whatever this machine has "
+    check(bare_keys == ["llamacpp", "ollama", "api", "modal", "kaggle"],
+          f"the five sources are offered whatever this machine has "
           f"(menu was {bare_keys})")
     # Read rather than indexed, so that a menu which lost the entry reports the
     # loss on every line that depended on it instead of ending the file in a
