@@ -2253,6 +2253,35 @@ def run_config(script):
     return drawn, out.getvalue()
 
 
+# The screen is about the profile this session runs. `/model NAME` changes the
+# session and leaves the default alone, and the screen used to show and edit
+# the default, whoever was answering.
+other_config = root / "other-config" / "config.json"
+config.save({"default_profile": "first", "profiles": {
+    "first": {"model": "m1", "num_ctx": 8192, "thinking": "low"},
+    "second": {"model": "m1", "num_ctx": 65536, "thinking": "high"}}}, other_config)
+moved = app.IsaacCLI("m1", ".", 4, autostart_ollama=False, config_file=other_config)
+moved.announce_model_change = moved.redraw_session = lambda *_a: None
+same_drive, drive = drive, moved
+with redirect_stdout(io.StringIO()):
+    moved.internal_command("/model second")
+screen, _text = run_config([1, cli_config.WINDOW_CHOICES.index(32768), 5])
+check("64K" in screen[0][1][1],
+      f"/config shows the profile in use, not the default: {screen[0][1][1]}")
+kept = config.load(other_config)["profiles"]
+check(kept["first"]["num_ctx"] == 8192 and kept["second"]["num_ctx"] == 32768,
+      f"and a change there is written to that profile: {kept}")
+check(moved._persist_adjusted_thinking(), "a rejected reasoning effort is saved")
+kept = config.load(other_config)["profiles"]
+check(kept["first"]["thinking"] == "low" and kept["second"]["thinking"] is None,
+      f"in the profile that sent it, even when both name one model: {kept}")
+with redirect_stdout(io.StringIO()):
+    moved.internal_command("/model bare-name")
+screen, _text = run_config([5])
+check("8K" not in screen[0][1][1] and "32K" not in screen[0][1][1],
+      f"a model from no profile shows no profile's window: {screen[0][1][1]}")
+drive = same_drive
+
 # The command has to reach the screen. Everything below drives config_screen
 # directly, which would keep passing with the dispatch never wired up.
 dispatched = []

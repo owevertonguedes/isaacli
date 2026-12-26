@@ -1346,7 +1346,7 @@ def main(argv=None):
             and default_profile.get("model") == model):
         model_profile = default_profile
     else:
-        _model_name, model_profile = config.profile_for_model(config_data, model)
+        _profile_name, model_profile = config.profile_for_model(config_data, model)
     thinking = (model_profile or {}).get("thinking")
     if agent_requested:
         computer.enable((model_profile or {}).get("vision"))
@@ -1360,6 +1360,7 @@ def main(argv=None):
         workspace_instructions_snapshot=(resumed or {}).get("workspace_instructions"),
     )
     cli.provider = cli._provider_from_profile(model_profile)
+    cli.profile_name = _profile_name
     cli.kaggle_profile = kaggle_profile
     if resumed:
         cli.history = resumed["history"]

@@ -93,6 +93,18 @@ class ProvidersMixin:
         self.temperature = item.get("temperature")
         self.max_output_tokens = item.get("max_output_tokens")
         self.provider = provider
+        self.profile_name = name
+
+    def _profile_in_use(self, data):
+        """(name, item) of the profile this session runs, not the default one.
+
+        `/model` and `--model` change the session and leave the default alone,
+        so asking the file for its default shows, and edits, somebody else's
+        settings. (None, None) for a model that came from no profile.
+        """
+        name = getattr(self, "profile_name", data.get("default_profile"))
+        item = config.profile(data, name)[1] if name else None
+        return (name, item) if item else (None, None)
 
     def announce_model_change(self):
         """What the session owes the user right after the model changed.
@@ -124,7 +136,7 @@ class ProvidersMixin:
         except ValueError as e:
             self._log("error", error=f"thinking_adjusted: unreadable configuration ({e})")
             return False
-        name, item = config.profile(data)
+        name, item = self._profile_in_use(data)
         if not item or item.get("model") != self.model:
             self._log("error", error="thinking_adjusted: no saved profile matches "
                       f"the active model ({self.model})")
