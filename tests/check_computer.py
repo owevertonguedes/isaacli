@@ -105,6 +105,9 @@ check("TIMED OUT" in result and time.monotonic() - started < 5 and not alive,
 result = computer.shell("head -c 3000000 /dev/zero | tr '\\0' x; echo END")
 check(len(result) < 60_000 and "END" in result and "left out" in result,
       f"three megabytes of output reach the model cut, with the end kept ({len(result)})")
+left_out = int(result.split("[... ")[1].split()[0])
+check(left_out == 3_000_004 - computer.context_budget.CEILINGS["command_output"],
+      f"the note counts every byte that was cut, once ({left_out})")
 
 # --- pictures ---------------------------------------------------------------------
 

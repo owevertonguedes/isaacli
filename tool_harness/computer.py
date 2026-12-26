@@ -99,15 +99,6 @@ def take_image():
 
 # --- shell ---------------------------------------------------------------------
 
-def _clip(text):
-    limit = context_budget.bytes_for("command_output")
-    if len(text) <= limit:
-        return text
-    half = limit // 2
-    return (f"{text[:half]}\n[... {len(text) - 2 * half} characters left out; "
-            f"send the output to a file and read the part you need ...]\n{text[-half:]}")
-
-
 def shell(cmd, timeout=DEFAULT_TIMEOUT):
     import tools
 
@@ -128,15 +119,19 @@ def shell(cmd, timeout=DEFAULT_TIMEOUT):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
-        limit = context_budget.CEILINGS["command_output"]
+        limit = context_budget.bytes_for("command_output")
+        half = limit // 2
         size = output.seek(0, os.SEEK_END)
         output.seek(0)
-        text = output.read(limit)
-        if size > limit:
-            output.seek(max(limit, size - limit))
-            text += (f"\n[... {max(0, size - 2 * limit)} bytes left out ...]\n"
-                     .encode() + output.read(limit))
-    text = _clip(text.decode("utf-8", "replace").rstrip())
+        if size <= limit:
+            text = output.read()
+        else:
+            text = output.read(half)
+            output.seek(size - half)
+            text += (f"\n[... {size - 2 * half} bytes left out; send the output "
+                     "to a file and read the part you need ...]\n"
+                     .encode() + output.read(half))
+    text = text.decode("utf-8", "replace").rstrip()
     ending = (f"(exit code: {code})" if code is not None else
               f"TIMED OUT after {timeout}s and was killed. Pass a larger `timeout`, "
               "or end the command with `&` if it is meant to keep running.\n(exit code: 124)")
