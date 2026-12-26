@@ -24,12 +24,47 @@ Removal has three deliberately separate levels:
 | `isaacli uninstall --purge` | command, configuration, API keys, permissions, sessions, feedback and runtime state | Ollama, its models and the clone |
 | `isaacli uninstall --purge --ollama` | everything above plus a recognised official Linux Ollama installation, its service, models and user data | the clone |
 | `isaacli uninstall --purge --kaggle` | everything in purge plus a Kaggle CLI installed by isaacli and Kaggle authentication files | existing third-party Kaggle installations, remote kernels and the clone |
+| `isaacli uninstall --purge --modal` | everything in purge plus the Modal CLI installed by isaacli and, if you confirm, the servers, weights and key isaacli created in the account | a Modal CLI or sign-in you already had, anything else in the account and the clone |
 | `isaacli uninstall --purge --llamacpp` | everything in purge plus a llama.cpp installed by isaacli | a llama.cpp you installed yourself, model weights, Ollama and the clone |
 
 The two purge forms require the exact confirmation displayed by the command.
 Purge refuses to run while another isaacli session is active. Ollama removal
 also refuses package-managed or otherwise unrecognised installations, which
 must be removed through the package manager that owns them.
+
+## Agent in a virtual machine
+
+`isaacli agent` works like a person at a computer: it runs any command, installs programs, browses in Chrome and, with a model that sees images, looks at the screen and uses the mouse and the keyboard. Those tools have no sandbox around them, so they only exist inside a virtual machine that isaacli builds. Anywhere else the command refuses to start, and the ordinary `isaacli` keeps its sandbox and its approvals.
+
+```bash
+isaacli vm create     # build it, once: Ubuntu 26.04 LTS with Xfce and Chrome
+isaacli vm            # open its window in Virtual Machine Manager
+```
+
+isaacli opens by itself in a terminal on that desktop. You type there, watch what it does, and can take the mouse and the keyboard at any moment: to log in somewhere, to correct something, or to do a step yourself. Ctrl+C interrupts it.
+
+| Command | What it does |
+|---|---|
+| `isaacli vm create [profile]` | builds the machine; needs libvirt (`virsh`), `virt-install`, `virt-manager` and `xorriso` |
+| `isaacli vm update [profile]` | copies this version of isaacli and one model profile into it |
+| `isaacli vm shell [command]` | a shell inside, or one command |
+| `isaacli vm stop` | shuts it down |
+| `isaacli vm reset` | goes back to how it was built, losing what was done since |
+| `isaacli vm remove` | deletes it, its disk and its key |
+
+What the machine can reach is limited on purpose. It has the internet, but not your router, the other devices at home or this computer, and no folder is shared. One model profile and the single key it uses are copied in; every other key and cloud login stays outside. The agent has administrator rights in there, so treat that key, and any account you log into in its Chrome, as something it can use. It is told to stop and ask before paying, publishing or sending, which is an instruction to a model and not a barrier.
+
+The machine takes 4 GB of memory while it is on, and its disk grows with use up to 60 GB. The model has to be reachable over the internet, such as one from `isaacli modal`.
+
+## Modal GPU
+
+Run `isaacli modal` to serve a model from a GPU rented by the second on [Modal](https://modal.com). The command finds your Modal CLI or offers one only isaacli uses, signs in, asks for the card, the model and the context, and shows the hourly price before creating anything. It then stores the weight in your account from a machine without GPU, publishes a private llama-server and saves a profile.
+
+The address never changes, so the profile stays good. The machine turns itself off after 120 seconds without a question and the next question turns it on again; isaacli waits for it and says so. On 2026-12-25 an L40S answered 20 to 25 seconds after being asked to start, with a 26 GB weight. How long Modal takes to find a free card varies: an L4 requested the same day had not arrived after three minutes, and is not offered. What the model already read is saved when the machine turns off and loaded when it returns: with a 7,012-token prompt, 7,007 came from that copy. Two sessions can use it at once; their questions are answered in turn. A model that publishes an image projector is served with it.
+
+Modal's free plan includes US$30 of compute a month and asks for a payment card. Past the credit it charges that card up to the limit in [Usage & billing](https://modal.com/settings/usage), so set that limit first. The credit does not cover Modal's own per-token Model APIs, which is why isaacli publishes a server instead of using one.
+
+`isaacli modal --stop` takes the servers down and forgets their profiles; the weights stay stored, so publishing again is quick. The server is [gpu_server.py](../contrib/modal/gpu_server.py).
 
 ## Kaggle GPU
 
@@ -40,7 +75,7 @@ Run `isaacli kaggle` when the model should run on Kaggle. The command:
 3. reports every registered account's remaining accelerator quota and every visible active kernel in the selected account;
 4. refuses a push while another visible kernel is active;
 5. offers curated GGUF models that fit the two-GPU target, with links to their model cards;
-6. checks for reusable private assets owned by the selected account; when they are absent, it announces the measured 34 minute startup cost and offers one-time preparation without GPU quota;
+6. checks whether the selected account already holds the weight as a private dataset; when it does not, it states how much the launch will download and offers to prepare it once without GPU quota;
 7. asks for explicit confirmation, pushes a private GPU kernel and follows `kaggle kernels logs -f` until the tunnel URL appears;
 8. stores the generated API key in `secrets.json` and a generic `openai_compatible` profile in `config.json`.
 
@@ -48,9 +83,9 @@ Kaggle's own CLI has no command that stops a running kernel, only one that delet
 
 Closing a REPL session ends the kernel it opened. Finishing a single request does not: the kernel stays up and the next invocation reuses it, because a kernel can take tens of minutes between the push and its URL and paying that per question makes the whole path unusable from a script. What stops a kernel nobody comes back to is the kernel itself, through the ceiling agreed at launch and through the silence timeout it is given.
 
-The versioned GPU notebook is [gpu-server.py.tmpl](../contrib/kaggle/gpu-server.py.tmpl). Prepared datasets are always derived from the authenticated Kaggle username and are private by default. If either input is absent, the same notebook remains self-contained and compiles or downloads the missing input after warning about the measured cost. It is never started by opening an isaacli session.
+The versioned GPU notebook is [gpu-server.py.tmpl](../contrib/kaggle/gpu-server.py.tmpl). It downloads the official llama.cpp build for Linux and CUDA from its GitHub release, pinned by SHA-256, so nothing is compiled. A prepared weight is always derived from the authenticated Kaggle username and is private by default; when it is absent, the same notebook downloads it from Hugging Face. A catalogue entry can also name a draft model, which proposes tokens for the main one to confirm, and the sampling its maker recommends. It is never started by opening an isaacli session.
 
-`isaacli kaggle --prepare-assets` runs only the preparation half: it picks an account and a model, reports which reusable assets that account already owns, and builds the missing ones. The CUDA runtime is compiled by a private CPU kernel and published as a private dataset, so this requests no accelerator and spends no GPU quota. Publishing the model weight is a separate confirmation, because it downloads the file locally first. Nothing is pushed to a GPU and no endpoint is saved.
+`isaacli kaggle --prepare-assets` runs only the preparation half: it picks an account and a model, reports whether that account already holds the weight, and otherwise has a private CPU kernel download it and publish it as a private dataset. This requests no accelerator, spends no GPU quota and never sends the weight through this machine. Nothing is pushed to a GPU and no endpoint is saved.
 
 A recorded kernel that Kaggle no longer runs is forgotten on the next run, together with the profile it created, because a tunnel URL is minted per session and never comes back. A profile that was repointed somewhere else is left alone.
 
@@ -110,6 +145,10 @@ A local model reads the system prompt and the project instructions again every t
 
 The files hold your prompts as plain text. They live in `~/.cache/isaacli/prompts`, in a folder only your user can open, limited to a twentieth of the disk that was free at setup, and `isaacli uninstall --purge` removes them. llama.cpp marks the option as experimental.
 
+### A model larger than the card
+
+What does not fit on the card stays in system RAM, mapped from the file. llama-server also uses RAM to remember old conversations, up to 8 GiB, and on a small machine that pushes the model out of memory: every word is then read from disk again. When it starts a local server, isaacli works out how much RAM is left after the weights and holds that memory to half of it. A machine with room to spare is left alone, and `--cache-ram` or `--ctx-checkpoints` written by you in the profile's command are kept as they are. When not even one conversation would fit, prompts are not kept on disk for that start, and isaacli says so. `--debug` shows the numbers.
+
 ### Local servers you run yourself
 
 A base endpoint on `localhost`, `127.0.0.1` or `::1` needs no API key: a server
@@ -164,7 +203,7 @@ model, is one line naming the cause; a traceback is kept for the exceptions
 nobody predicted, such as an error body that turned out to be unreadable. It changes nothing about what runs or what is
 returned; it only stops those causes from being invisible. `ISAACLI_DEBUG=1`
 does the same for the paths that run before arguments are parsed. Each site
-reports once per run.
+reports the same cause once per run, and stops after ten different ones, saying so.
 
 ### Advanced: build-model.sh
 
@@ -247,6 +286,10 @@ approval from becoming a reflex: a prompt you always answer the same way stops
 being a decision.
 
 `/permissions` lists the saved rules and can clear the workspace or global set.
+
+A saved rule covers the program, not what one line adds to it. `find -delete`, a
+push that forces or deletes, and any line with a pipe, a redirection or a second
+command ask every time, even with a rule for `find`, `git push` or `ls`.
 
 Approval is the decision, not a suggestion. The allowlist decides what runs
 *without asking*; it is not a list of things you are forbidden to do. Say yes and

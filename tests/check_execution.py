@@ -213,9 +213,32 @@ check(not denied(execution.run_command("git status")), "git status passes")
 check(denied(execution.run_command("git rebase main")), "git rebase refused (off the list)")
 check(denied(execution.run_command("git clone http://x")), "git clone refused (off the list)")
 for attempt in ["git push --force", "git push -f", "git push --force-with-lease",
-                "git push origin main --force"]:
+                "git push origin main --force", "git push -uf origin main",
+                "git push --force-w origin main",
+                "git push --force-with-lease=main origin main",
+                "git push origin +main", "git push -u origin main +main",
+                "git push origin :main", "git push origin --delete main",
+                "git push -d origin main", "git push --mirror origin",
+                "git push --prune origin", "git push https://example.test/x main",
+                "git push git@example.test:x/y main", "git push ../other main",
+                "git --git-dir=other push origin main"]:
     check(denied(execution.run_command(attempt)),
           f"does not run unasked: {attempt!r}")
+
+# A folder can have the name of a subcommand. By effect: the file survives.
+(root / "diff").mkdir()
+(root / "diff" / "mine.txt").write_text("not committed")
+subprocess.run(["git", "init", "-q", "diff"], cwd=root, check=True)
+check(denied(execution.run_command("git -C diff clean -fdx"))
+      and (root / "diff" / "mine.txt").exists(),
+      "a folder named like a subcommand does not get another one through")
+check("mine.txt" in execution.run_command("git -C diff status"),
+      "and a status in that folder runs unasked")
+check(execution.review("git -c core.pager=cat status", authorized=True)[-1] == "status",
+      "an approved option before the subcommand is left alone")
+for attempt in ["git push", "git push origin", "git push -u origin main",
+                "git push origin main --tags", "git push origin HEAD:refs/heads/x"]:
+    check(execution.review(attempt), f"a plain push still runs unasked: {attempt!r}")
 
 # 'init'/'config' are not on the allowlist (isaac works INSIDE repositories that
 # already exist; it does not create one nor name itself). The commit identity has
@@ -242,6 +265,16 @@ check(not denied(out), f"push is not refused by the allowlist: {out[:200]!r}")
 check("(exit code: 0)" in out, f"push to the local remote worked: {out[:300]!r}")
 check(not (root / ".known_hosts_ro").exists(),
       "git push does not create a .known_hosts_ro artifact inside the workspace")
+# By effect, not by the wording of a refusal: the remote does not move or vanish.
+remote_head = ["git", "--git-dir=remote.git", "rev-parse", "master"]
+before = subprocess.run(remote_head, cwd=root, capture_output=True, text=True).stdout
+check(len(before.strip()) == 40, "the remote has a commit to lose")
+subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost",
+                "commit", "-q", "--amend", "-m", "rewritten"], cwd=root, check=True)
+for attempt in ["git push origin +master", "git push origin :master"]:
+    execution.run_command(attempt)
+    after = subprocess.run(remote_head, cwd=root, capture_output=True, text=True).stdout
+    check(after == before, f"the remote history survives {attempt!r}")
 push_line = execution.build_bwrap(["git", "push"], root, network=True)
 check("--share-net" in push_line, "git push gets the expected network exception")
 if Path("/run/systemd/resolve").exists():

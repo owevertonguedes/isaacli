@@ -122,7 +122,7 @@ class ConfigMixin:
         message = t("cli.config.unchanged")
         cursor = 0
         while True:
-            name, item = config.profile(data)
+            name, item = self._profile_in_use(data)
             rows = self._config_rows(data, item)
             options = [row for _handler, row in rows] + [t("cli.config.close")]
             try:

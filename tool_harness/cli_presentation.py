@@ -10,7 +10,7 @@ from pathlib import Path
 
 from cli_i18n import t
 
-APP_VERSION = "0.15.1"
+APP_VERSION = "0.16.0-rc.2"
 WORDMARK_ISAAC = tuple(line.ljust(23) for line in (
     "╻  ┏━╸  ┏━┓  ┏━┓  ┏━╸",
     "┃  ┗━┓  ┣━┫  ┣━┫  ┃",

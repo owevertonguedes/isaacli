@@ -95,9 +95,13 @@ def read_file(path: str, offset: int = 0) -> str:
     size = stat.st_size
     cap = context_budget.bytes_for("read")
     try:
-        start = max(0, int(offset))
+        start = int(offset)
     except (TypeError, ValueError):
         return (f"ERROR: offset must be a whole number of bytes, got {offset!r}")
+    if start < 0:
+        # Counted back from the end, as everywhere else. Clamping it to zero
+        # answered a request for the tail with the head and said nothing.
+        start = max(0, size + start)
     if start >= size and size:
         return (f"ERROR: offset {start} is at or past the end of {path}, "
                 f"which is {size} bytes")
@@ -525,7 +529,8 @@ SCHEMA = [
                         "type": "integer",
                         "description": (
                             "byte to start reading from, for continuing a cut "
-                            "read; omit or 0 to start at the beginning"),
+                            "read; omit or 0 to start at the beginning, "
+                            "negative to count back from the end"),
                     },
                 },
                 "required": ["path"],

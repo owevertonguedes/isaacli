@@ -29,6 +29,7 @@ from pathlib import Path
 
 import config
 import debug
+import gguf
 import hardware
 import local_models
 
@@ -612,6 +613,116 @@ def ensure_prompt_cache(command):
         mode=0o700, parents=True, exist_ok=True)
 
 
+# What llama-server keeps when nobody says otherwise, read off its --help.
+SERVER_CACHE_RAM_MB = 8192
+SERVER_CHECKPOINTS = 32
+# The fewest checkpoints worth keeping. Without any, a model with recurrent
+# state reads the whole conversation again on every step; three carried four
+# hours of agent work in a 12 GB machine.
+MIN_CHECKPOINTS = 3
+
+
+def _option(command, *names):
+    """The value after the first of these flags, or None when none is there."""
+    return next((command[index + 1] for index, word in enumerate(command[:-1])
+                 if word in names), None)
+
+
+def _weights_in_ram_mb(command, tensors, devices, gpus=None):
+    """How much of the model this command leaves in system RAM, in MiB."""
+    resident = {name: size for name, size in tensors.items()
+                # Read from disk a row at a time, never held.
+                if not name.startswith("per_layer_token_embd")}
+    total = sum(resident.values())
+    device = _option(command, "-dev", "--device")
+    own = [item for item in devices
+           if item["id"] in dedicated_devices(devices, gpus)
+           and (device is None or item["id"] in device.split(","))]
+    if not own:
+        # No card, or one that borrows this same RAM.
+        return total // 2**20
+    layers = _option(command, "--n-cpu-moe", "-ncmoe")
+    if layers is not None or "--cpu-moe" in command or "-cmoe" in command:
+        limit = int(layers) if layers is not None else sys.maxsize
+        return sum(size for name, size in resident.items()
+                   if name.startswith("token_embd") or (
+                       "_exps." in name
+                       and int(name.split(".")[1]) < limit)) // 2**20
+    layers = _option(command, "-ngl", "--gpu-layers", "--n-gpu-layers") or "auto"
+    blocks = {name.split(".")[1] for name in resident if name.startswith("blk.")}
+    if layers == "all" or (layers.isdecimal() and int(layers) >= len(blocks) > 0):
+        return 0
+    if layers == "0":
+        return total // 2**20
+    free = sum(item["free_mb"] or item["total_mb"] for item in own)
+    return max(0, total // 2**20
+               - max(0, free - hardware.overhead_mb(len(own))))
+
+
+def bounded_memory(command, run_fn=subprocess.run, available_mb=None, gpus=None):
+    """The same command, with what the server hoards held to the RAM left over.
+
+    llama-server keeps old conversations in RAM, up to 8 GiB, and up to 32
+    checkpoints of the current one. The weights that stay in RAM are only
+    mapped, so the kernel drops them to make room and reads them back from disk
+    for every token. Measured in a 12 GB machine: 8 tokens per second became
+    0.25, and stayed near 7.5 for four hours of work with both limits set.
+
+    Worked out at every start, not saved: it depends on the RAM free now, and
+    profiles written before this existed need it as much. A limit somebody put
+    in the command is theirs and stays.
+    """
+    model = _option(command, "-m", "--model")
+    if Path(str(command[0])).name != SERVER_NAME or not model:
+        return command
+    room = available_mb or hardware.ram_available_mb()
+    try:
+        tensors, shape = gguf.whole_model(model)
+        answer = run_fn([str(command[0]), "--help"], capture_output=True,
+                        text=True, timeout=30, check=False)
+        help_text = (answer.stdout or "") + (answer.stderr or "")
+        weights = _weights_in_ram_mb(
+            command, tensors, list_devices(command[0], run_fn=run_fn), gpus)
+    except (OSError, ValueError, subprocess.SubprocessError, InstallError,
+            gguf.GGUFError) as error:
+        debug.note("llama_cpp.bounded_memory", f"left as it was: {error}")
+        return command
+    if not room or not tensors:
+        debug.note("llama_cpp.bounded_memory",
+                   "left as it was: the free RAM or the weights are unknown")
+        return command
+    # Half of what is left: the other half is the rest of the system and the
+    # page cache, and running out of either is the slowdown this prevents.
+    spare = max(0, room - weights - hardware.DEFAULT_OVERHEAD_MB) // 2
+    checkpoint_mb = (shape.get("recurrent_bytes") or 0) / (
+        hardware.DEFAULT_PARALLEL_SEQUENCES * 2**20)
+    cache_mb = spare // 2 if checkpoint_mb else spare
+    bounded, added = list(command), []
+    if ("--ctx-checkpoints" in help_text and checkpoint_mb
+            and not _option(command, "--ctx-checkpoints", "-ctxcp",
+                            "--swa-checkpoints")):
+        keep = max(MIN_CHECKPOINTS, int(spare // 2 // checkpoint_mb))
+        if keep < SERVER_CHECKPOINTS:
+            added += ["--ctx-checkpoints", str(keep)]
+    if ("--cache-ram" in help_text and cache_mb < SERVER_CACHE_RAM_MB
+            and not _option(command, "--cache-ram", "-cram")):
+        added += ["--cache-ram", str(cache_mb)]
+        # A conversation reaches the disk through this memory, with its state
+        # and its checkpoints. One that cannot fit is never saved, and the
+        # server does not say so: the caller sees the option gone and does.
+        if "--cache-disk" in command and (
+                cache_mb <= checkpoint_mb * (MIN_CHECKPOINTS + 1)):
+            for option in ("--cache-disk", "--cache-disk-max-size"):
+                if option in bounded:
+                    at = bounded.index(option)
+                    del bounded[at:at + 2]
+    debug.note("llama_cpp.bounded_memory",
+               f"{room} MiB free, {weights} MiB of weights stay in RAM, "
+               f"{checkpoint_mb:.0f} MiB per checkpoint: "
+               f"{' '.join(added) or 'nothing to limit'}")
+    return bounded + added
+
+
 def server_command(executable, model_path, context, device=None, host="127.0.0.1",
                    port=8080, alias=None, gpu_layers=99,
                    cache_type_k=None, cache_type_v=None, prompt_cache_mb=0):
@@ -765,7 +876,7 @@ def install(asset, record_path=None, home_dir=None,
     over.
     """
     root = install_root(home_dir)
-    if root.exists() and any(root.iterdir()) and not installed(record_path, home_dir):
+    if root.exists() and any(root.iterdir()) and not installed(record_path):
         # Something is already there that this program did not put there, or
         # did not finish putting there. Refusing beats overwriting somebody's
         # directory, and the message says which directory to look at.

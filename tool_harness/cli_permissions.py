@@ -7,6 +7,8 @@ behaviour change and belongs in its own commit, not this mechanical move.
 """
 import shlex
 
+from execution import git_subcommand
+
 READ_ONLY_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep", "find"}
 READ_ONLY_GIT = {"status", "diff", "log", "show"}
 READ_ONLY_GH = {
@@ -35,7 +37,7 @@ def _command_rule(cmd):
     if not parts:
         return ""
     if parts[0] == "git" and len(parts) > 1:
-        sub = next((p for p in parts[1:] if not p.startswith("-")), "*")
+        sub = git_subcommand(parts) or "*"
         return f"git {sub}"
     if parts[0] == "gh" and len(parts) > 2:
         route = [p for p in parts[1:] if not p.startswith("-")][:2]
@@ -53,8 +55,7 @@ def _safe_read_command(cmd):
         route = tuple(p for p in parts[1:] if not p.startswith("-"))[:2]
         return route in READ_ONLY_GH
     return (parts[0] == "git" and len(parts) > 1
-            and next((p for p in parts[1:] if not p.startswith("-")), None)
-            in READ_ONLY_GIT)
+            and git_subcommand(parts) in READ_ONLY_GIT)
 
 
 def _destructive_command(cmd):
@@ -70,6 +71,7 @@ def _destructive_command(cmd):
     if parts[0] in DESTRUCTIVE_COMMANDS:
         return True
     if parts[0] == "git":
-        sub = next((p for p in parts[1:] if not p.startswith("-")), None)
-        return sub in DESTRUCTIVE_GIT
-    return any(flag in parts for flag in ("--force", "-f", "--hard", "--delete"))
+        sub = git_subcommand(parts)
+        return sub is None or sub in DESTRUCTIVE_GIT
+    return any(flag in parts for flag in (
+        "--force", "-f", "--hard", "--delete", "-delete", "-exec", "-execdir"))

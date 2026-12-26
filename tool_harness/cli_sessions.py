@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import agent
+import computer
 import local_models
 import terminal_ui
 import workspace_instructions
@@ -124,18 +125,19 @@ def _valid_session_id(session_id):
 def _resume_command(session_id):
     launcher = HERE.parent / "isaacli"
     global_on_path = shutil.which("isaacli")
+    verb = "agent " if computer.active else ""
     if global_on_path:
         try:
             if Path(global_on_path).resolve() == launcher.resolve():
-                return f"isaacli --resume {session_id}"
+                return f"isaacli {verb}--resume {session_id}"
         except OSError:
             pass
-    return f"{shlex.quote(str(launcher))} --resume {session_id}"
+    return f"{shlex.quote(str(launcher))} {verb}--resume {session_id}"
 
 
 def _build_history(workspace, instructions=None):
     instructions = instructions or workspace_instructions.load_workspace_instructions(workspace)
-    content = (
+    content = computer.knowledge(workspace) if computer.active else (
         agent.TOOLS_KNOWLEDGE + "\n\n" +
         CLI_KNOWLEDGE.format(workspace=str(workspace))
     )

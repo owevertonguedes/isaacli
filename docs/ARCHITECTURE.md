@@ -29,8 +29,11 @@ isaacli (launcher)
      -> workspace_instructions.py (bounded workspace-root AGENTS.md loader)
      -> setup_ollama.py (models, context, effort and API keys)
      -> cli_kaggle.py (Kaggle CLI lifecycle, explicit kernel push and URL discovery)
+     -> cli_modal.py (Modal CLI, server deploy and removal)
+     -> cli_vm.py (the virtual machine `isaacli agent` runs in)
      -> agent.py (loop: messages -> model -> tool calls -> model)
         -> tools.py (schemas and tools)
+           -> computer.py (only inside that machine: shell, screen and browser)
            -> execution.py (no-shell command, allowlist, approval and bwrap)
               -> seccomp_filter.py (the BPF filter bwrap loads)
      -> terminal_ui.py (alternate screen and selectors)
@@ -61,7 +64,10 @@ worked on.
 | `tool_harness/setup_llamacpp.py` | the local engine's screens: install, model, device, context, profile | Saves an `openai_compatible` profile with an autostart whose every number was measured on this machine. Screens make no claim about speed. |
 | `tool_harness/config.py` | public config and local secrets | API keys live in `secrets.json` with mode `0600`, outside Git. |
 | `tool_harness/installation.py` | per-user launcher install, uninstall and explicitly confirmed purge | It never removes a launcher owned by another checkout or an unrecognised Ollama installation. |
-| `tool_harness/cli_kaggle.py` | installs a private Kaggle CLI, stores and manually selects multiple accounts, reports per-account quota, prepares private account-owned assets, pushes a generated kernel, discovers the tunnel and saves a profile | Setup, `isaacli kaggle`, `/model` and `/kaggle` call this one flow. Every Kaggle command receives the selected `KAGGLE_CONFIG_DIR`; kernels and assets stay scoped to that account. |
+| `tool_harness/cli_kaggle.py` | installs a private Kaggle CLI, stores and manually selects multiple accounts, reports per-account quota, prepares the weight as a private account-owned dataset, pushes a generated kernel, discovers the tunnel and saves a profile | Setup, `isaacli kaggle`, `/model` and `/kaggle` call this one flow. Every Kaggle command receives the selected `KAGGLE_CONFIG_DIR`; kernels and assets stay scoped to that account. |
+| `tool_harness/cli_modal.py` | installs a private Modal CLI, stores the weight, deploys `contrib/modal/gpu_server.py`, saves a profile with a fixed address, takes the servers down | It only stops or deletes apps named `isaacli-*`, the `isaacli-weights` volume and its own proxy key. Waiting for a machine that is off is `agent._urlopen_api` retrying a 503, and only from `*.modal.direct`. |
+| `tool_harness/computer.py` | the tools of `isaacli agent`: unconfined shell, screen, mouse, keyboard and Chrome over CDP | `enable` refuses unless `/etc/isaacli-vm` exists and `systemd-detect-virt --vm` agrees. The virtual machine is the containment, so nothing here may be registered outside it. Playwright runs in its own thread, because its event loop would break the input line. |
+| `tool_harness/cli_vm.py` | builds, opens, updates, resets and removes the virtual machine from `contrib/vm/` | One name for everything it creates. No shared folder, one profile and one key copied in, and the `isaacli-no-lan` filter keeps the guest off the home network and off this computer. |
 | `tool_harness/i18n.py`, `locales/` | every user-facing string, in English and Portuguese | A new key has to exist in both catalogs, with the same placeholders. |
 | `tool_harness/model_catalog.json` | reviewed Ollama and Kaggle candidates with public evidence, measurements taken here and exact GGUF metadata; the offline seed | It does not represent installed models. The model screens also read the SWE-bench Verified and SWE-bench Pro leaderboards on Hugging Face live (`model_discovery.leaderboard_evidence`), so a new model reaches the list without a catalog edit; a catalog entry stays the authority for the model it names. |
 
@@ -132,7 +138,7 @@ Model weights are never removed by it.
 
 Context on this path is chosen the same way the local setup chooses it, from the same rungs, with one difference in what the ceiling means. On Ollama the ceiling is what the model was trained for and asking for more costs nothing; here it is borrowed accelerator memory, and going over it kills the kernel while allocating the cache, after the load has been paid for out of a weekly budget. So only the rungs that fit are offered, a typed value above the ceiling is refused with the reason, and the chosen number reaches the kernel's `-c` and the profile's `num_ctx` from a single accessor, since a profile promising more than llama-server was started with fails at the end of a long turn.
 
-The normal `isaacli kaggle` path renders the GPU template in `contrib/kaggle/` with a versioned CUDA binary dataset and the exact GGUF dataset attached. The GPU run loads and serves these inputs instead of compiling or downloading the model. Before offering a push, it checks recorded isaacli kernels: a live kernel with a successfully responding saved API endpoint reactivates its existing profile, while a kernel Kaggle no longer runs is forgotten along with the profile it created, since its tunnel URL was minted for a session that is over. Ownership bounds that: only records belonging to the selected account are considered, and a profile is dropped only while it still holds the exact URL that record created it with. The `--prepare-assets` switch runs the preparation half on its own, which is the half that spends no GPU quota, so the reusable CUDA runtime and weight datasets can be built without starting a GPU launch to reach them. Preparation stages its downloads under the XDG cache directory rather than the system temporary directory, because that is a tmpfs on a normal desktop and a model weight staged there is written into RAM; the free space is checked against the file before the transfer starts, and purge removes that directory with the rest of the private state. The separate `--flow-validation-cpu` switch renders a short CPU-only OpenAI-compatible probe for validating push, tunnel discovery, reachability and profile persistence without spending GPU quota. It cannot run a model and is never the default.
+The normal `isaacli kaggle` path renders the GPU template in `contrib/kaggle/` with the exact GGUF dataset attached when the account has one. The kernel fetches the llama.cpp release named by `LLAMA_CPP_BUILD`, refuses a file whose SHA-256 is not the pinned one, and downloads the weight only when it is not attached. Before offering a push, it checks recorded isaacli kernels: a live kernel with a successfully responding saved API endpoint reactivates its existing profile, while a kernel Kaggle no longer runs is forgotten along with the profile it created, since its tunnel URL was minted for a session that is over. Ownership bounds that: only records belonging to the selected account are considered, and a profile is dropped only while it still holds the exact URL that record created it with. The `--prepare-assets` switch runs the preparation half on its own, which is the half that spends no GPU quota, so the weight dataset can be built without starting a GPU launch to reach it. The download and the publication both happen inside a private CPU kernel, and the weight never passes through this machine. The separate `--flow-validation-cpu` switch renders a short CPU-only OpenAI-compatible probe for validating push, tunnel discovery, reachability and profile persistence without spending GPU quota. It cannot run a model and is never the default.
 
 Ending a session and finishing a request are two different events, and the way
 out separates them. Closing the REPL is somebody saying they are done, so the
@@ -297,6 +303,9 @@ may stop fitting entirely in the GPU.
 
 ## Safety invariants any reorganisation must preserve
 
+- everything below holds for `isaacli`. `isaacli agent` replaces `run_command`
+  with a real shell and has a different boundary, the virtual machine, so its
+  tools must stay impossible to register anywhere else;
 - one program per execution, with no shell;
 - the workspace as the boundary for files and commands;
 - approval before unauthorised mutations, and an explicit warning when the

@@ -128,6 +128,36 @@
   ],
   "kaggle": [
     {
+      "name": "Muse Glimmer 1.5 30B, UD-Q4_K_XL",
+      "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+      "file": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+      "draft_file": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+      "draft_bytes": 1883987232,
+      "thinking": "low",
+      "temperature": 1.0,
+      "sampling": {
+        "top_p": 0.95,
+        "top_k": 64,
+        "min_p": 0
+      },
+      "alias": "muse-glimmer-1-5-30b",
+      "source": "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF",
+      "model_bytes": 15686273120,
+      "n_layers": 52,
+      "n_kv_heads": 2,
+      "head_dim": 128,
+      "benchmark": "Intelligence Index 31, Terminal-Bench 4.1 34.8%, FrontierCode-AA 2.0 26.2% (Artificial Analysis)",
+      "benchmark_source": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B",
+      "benchmark_owner": "Artificial Analysis",
+      "scores": {
+        "aa_intelligence": 31,
+        "aa_terminal_bench": 34.8,
+        "aa_frontiercode": 26.2
+      },
+      "active_ratio": 1.0,
+      "architecture": "muse-glimmer"
+    },
+    {
       "name": "Qwen3.8-27B, Q4_K_M",
       "repo": "unsloth/Qwen3.8-27B-GGUF",
       "file": "Qwen3.8-27B-UD-Q4_K_M.gguf",
@@ -160,6 +190,11 @@
       "cpu_tensors": "per_layer_token_embd",
       "thinking": "low",
       "temperature": 1.0,
+      "sampling": {
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0
+      },
       "alias": "qwen4-35b-a3b",
       "source": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF",
       "model_bytes": 23664328800,
@@ -168,11 +203,13 @@
       "recurrent_bytes": 263454720,
       "n_kv_heads": 2,
       "head_dim": 256,
-      "benchmark": "Intelligence Index 25 (Artificial Analysis)",
+      "benchmark": "Intelligence Index 24, Terminal-Bench 4.1 21.2%, FrontierCode-AA 2.0 16.1% (Artificial Analysis)",
       "benchmark_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
       "benchmark_owner": "Artificial Analysis",
       "scores": {
-        "aa_intelligence": 25
+        "aa_intelligence": 24,
+        "aa_terminal_bench": 21.2,
+        "aa_frontiercode": 16.1
       },
       "active_ratio": 0.03125,
       "expert_fraction": 0.8748646420091999

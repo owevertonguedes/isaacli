@@ -393,6 +393,7 @@ def _detect_engines(tr, which_fn=None, candidates=()):
         notes.append(tr.t("engine.llamacpp.reuse", count=len(ollama_models)))
 
     entries.append(("api", tr.t("engine.api")))
+    entries.append(("modal", tr.t("engine.modal")))
     entries.append(("kaggle", tr.t("engine.kaggle")))
     return entries, notes
 
@@ -1090,10 +1091,10 @@ def _setup_api(language, input_fn, config_file, tr, onboarding_task=_UNCHANGED):
     return 0
 
 
-def _setup_kaggle(language, input_fn, config_file, onboarding_task=_UNCHANGED):
-    """One Kaggle configuration path shared by setup and the model selector."""
+def _setup_rented(run_fn, language, input_fn, config_file,
+                  onboarding_task=_UNCHANGED):
+    """One rented-GPU path shared by setup and the model selector."""
     from cli_i18n import set_language
-    import cli_kaggle
 
     data = config.load(config_file)
     data["language"] = language
@@ -1101,7 +1102,7 @@ def _setup_kaggle(language, input_fn, config_file, onboarding_task=_UNCHANGED):
         _store_onboarding(data, onboarding_task)
     config.save(data, config_file)
     set_language(language)
-    return run_kaggle(
+    return run_fn(
         input_fn=input_fn, config_file=config_file, onboarding_task=onboarding_task,
     )
 
@@ -1115,7 +1116,6 @@ def _kaggle_fit(model, accelerator):
             name for name, item in _kaggle_accelerators().items()
             if item is accelerator),
         "machine_label": accelerator["label"],
-        "cuda_arch": accelerator["cuda_arch"],
         "gpu_count": accelerator["gpu_count"],
     })
     return report
@@ -1129,15 +1129,18 @@ def _kaggle_accelerators():
 
 def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
                              urlopen_fn=urllib.request.urlopen, onboarding_task=None,
-                             prepared_fn=None, saved_models=None):
-    """Combine the offline seed with live GGUF discovery for Kaggle."""
+                             prepared_fn=None, saved_models=None,
+                             machine_shape="NvidiaTeslaT4",
+                             section="cli.kaggle.models.section",
+                             title="cli.kaggle.models.title_t4"):
+    """Combine the offline seed with live GGUF discovery for one rented card."""
     import cli_kaggle
 
     seeded = cli_kaggle._load_model_candidates(catalog_path)
     try:
         discovered, errors = model_discovery.discover_models(
             catalog_path, urlopen_fn=urlopen_fn,
-            memory_bytes=cli_kaggle.ACCELERATORS["NvidiaTeslaT4"]["vram_mb"] * 1024 * 1024,
+            memory_bytes=cli_kaggle.ACCELERATORS[machine_shape]["vram_mb"] * 1024 * 1024,
         )
     except model_discovery.DiscoveryError as error:
         discovered, errors = [], [str(error)]
@@ -1154,7 +1157,7 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
         # though selecting either row immediately offered both files again.
         # The curated entry stays first and keeps the reviewed evidence.
         merged.setdefault(item["repo"].casefold(), item)
-    accelerator = cli_kaggle.ACCELERATORS["NvidiaTeslaT4"]
+    accelerator = cli_kaggle.ACCELERATORS[machine_shape]
     models = []
     for item in merged.values():
         report = model_discovery.fit_report(
@@ -1163,9 +1166,8 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
         )
         if report["fits"]:
             report.update({
-                "machine_shape": "NvidiaTeslaT4",
+                "machine_shape": machine_shape,
                 "machine_label": accelerator["label"],
-                "cuda_arch": accelerator["cuda_arch"],
                 "gpu_count": accelerator["gpu_count"],
             })
             models.append(report)
@@ -1177,13 +1179,13 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
     # P100 the seeded catalogue screen can still choose. Saying a smaller
     # accelerator is used when the model fits it, next to rows that all read
     # "T4 x2", would be describing a path this screen does not take.
-    explanation = [model_discovery.text("cli.kaggle.models.title_t4")]
+    explanation = [model_discovery.text(title)]
     if onboarding_task:
         explanation.append(model_discovery.text(
             f"onboarding.task.ruler.{onboarding_task}"))
     # Every row on this screen runs on the same pair of T4s, so the card heads
     # the column once instead of being repeated down it.
-    row_machine = cli_kaggle.accelerator_machine("NvidiaTeslaT4")
+    row_machine = cli_kaggle.accelerator_machine(machine_shape)
     table = model_discovery.model_table(
         cli_kaggle.model_rows(
             models, fit=model_discovery.text("model.fit.yes_cell")),
@@ -1191,7 +1193,7 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
         columns=("name", "rankings", "state"), legend="")
     selected = cli_kaggle._choose(
         "\n\n".join([
-            model_discovery.text("cli.kaggle.models.section"), *explanation,
+            model_discovery.text(section), *explanation,
             "\n".join([table["header"], table["legend"]])]),
         [
             *table["rows"],
@@ -1233,9 +1235,8 @@ def _dynamic_kaggle_selector(input_fn, catalog_path=MODEL_CATALOG_PATH,
         if answer != model_discovery.text("model.discovery.yes"):
             raise RuntimeError(model_discovery.text("model.discovery.not_selected"))
     report.update({
-        "machine_shape": "NvidiaTeslaT4",
+        "machine_shape": machine_shape,
         "machine_label": accelerator["label"],
-        "cuda_arch": accelerator["cuda_arch"],
         "gpu_count": accelerator["gpu_count"],
     })
     return report
@@ -1248,6 +1249,25 @@ def run_kaggle(**kwargs):
     return _with_dynamic_selector(
         cli_kaggle.run_kaggle, kwargs,
         kwargs.get("urlopen_fn", urllib.request.urlopen))
+
+
+def run_modal(input_fn=None, config_file=None, onboarding_task=_UNCHANGED):
+    """The Modal flow, with the same model screen drawn for the rented card."""
+    import cli_modal
+
+    if onboarding_task is _UNCHANGED:
+        try:
+            onboarding_task = (
+                config.load(config_file).get("onboarding") or {}).get("task")
+        except ValueError as error:
+            say(translator().t("setup.error", error=error))
+            return 1
+    ask = input if input_fn is None else input_fn
+    return cli_modal.run_modal(
+        lambda shape: _dynamic_kaggle_selector(
+            ask, onboarding_task=onboarding_task, machine_shape=shape,
+            section="cli.modal.models.section", title="cli.modal.models.title"),
+        input_fn=ask, config_file=config_file)
 
 
 def run_prepare_assets(**kwargs):
@@ -1361,8 +1381,9 @@ def _run_setup(input_fn=input, config_file=None, initial_language=None,
                 if api_result == "__engine__":
                     return _run_setup(input_fn, config_file, initial_language=language)
                 return api_result
-            if chosen_engine == "kaggle":
-                return _setup_kaggle(
+            if chosen_engine in ("kaggle", "modal"):
+                return _setup_rented(
+                    run_kaggle if chosen_engine == "kaggle" else run_modal,
                     language, input_fn, config_file, onboarding_task,
                 )
     except (RuntimeError, ValueError, urllib.error.URLError) as e:
@@ -1553,10 +1574,12 @@ def model_source_entries(data, tr, which_fn=None):
     entries = []
     options = []
     for key, label in engines:
-        if key in ("api", "kaggle"):
+        if key in ("api", "kaggle", "modal"):
             continue
         entries.append(key)
         options.append(label)
+    entries.append("modal")
+    options.append(tr.t("engine.modal"))
     entries.append("kaggle")
     options.append(tr.t("engine.kaggle.state", state=tr.t(kaggle_state)))
     for name, item in api_profiles:
@@ -1604,14 +1627,21 @@ def _select_configured_api(input_fn, config_file, language, tr, release_fn=None)
             return _select_configured_api(
                 input_fn, config_file, language, tr, release_fn)
         return result
-    if chosen == "kaggle":
-        return _setup_kaggle(language, input_fn, config_file)
+    if chosen in ("kaggle", "modal"):
+        return _setup_rented(run_kaggle if chosen == "kaggle" else run_modal,
+                             language, input_fn, config_file)
     if chosen == "api_new":
         return _setup_api(language, input_fn, config_file, tr)
 
     name, original = next(
         (entry for entry in api_profiles if entry[0] == chosen[1]))
     item = dict(original)
+    import cli_modal
+    if item.get("credential") == cli_modal.SECRET:
+        # One app serves one model, and asking which would start the machine.
+        data["default_profile"] = name
+        config.save(data, config_file)
+        return 0
     secret_path = Path(config_file).with_name("secrets.json") if config_file else None
     try:
         key = config.load_secret(item.get("credential"), secret_path)

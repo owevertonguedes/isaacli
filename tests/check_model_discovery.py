@@ -558,13 +558,17 @@ try:
     original_select = cli_kaggle.terminal_ui.select
     try:
         cli_kaggle.terminal_ui.select = lambda title, options, **kwargs: (
-            drawn.append((title, options)) or 0)
+            drawn.append((title, options)) or next(
+                (row for row, option in enumerate(options)
+                 if "Qwen3.8-27B" in option), 0))
         with redirect_stdout(io.StringIO()):
             task_model = setup_ollama._dynamic_kaggle_selector(
                 lambda _prompt="": "1", catalog, fake_urlopen,
                 onboarding_task="fix_bug",
                 saved_models=[{
-                    **json.loads(Path(catalog).read_text(encoding="utf-8"))["kaggle"][0],
+                    **next(item for item in json.loads(
+                        Path(catalog).read_text(encoding="utf-8"))["kaggle"]
+                        if item["alias"] == "qwen38-27b"),
                     "file": "Qwen3.8-27B-UD-Q6_K_L.gguf",
                     "alias": "saved-qwen38-q6",
                     "model_bytes": 24193919904,
@@ -647,7 +651,11 @@ check(sorted(fix_order) == sorted(curated),
 
 build_order = [item["alias"] for item in
                model_discovery.order_for_task(kaggle_catalog, "build_new")]
-check(build_order[:2] == ["qwen38-27b", "qwen3-30b-a3b-2507"],
+# The first ruler with a model on it leads, strongest first, and the models
+# scored only on the next ruler follow in the same way.
+check(build_order[0] == "muse-glimmer-1-5-30b"
+      and build_order.index("qwen4-35b-a3b") < build_order.index("qwen38-27b")
+      < build_order.index("qwen3-30b-a3b-2507"),
       "build_new promotes the models scored on its rulers, best ruler first")
 
 # Inside one ruler the number does decide, and the curated order does not
@@ -985,10 +993,27 @@ shelf_variants = model_discovery.quantization_variants(
 offered = sorted(item["file"] for item in shelf_variants)
 check(offered == ["Model-Q6_K.gguf", "Model-Q6_K_L.gguf", "Model-Q8_0.gguf"],
       "only real precisions of this model are offered, not projectors or calibration")
+nested = model_discovery.quantization_variants(
+    {"repo": "org/Model-GGUF", "file": "small/Model-Q4_K_M.gguf", "files": [
+        "Model-Q8_0.gguf", "small/Model-Q4_K_M.gguf", "small/Model-Q6_K.gguf",
+        "small/mmproj-BF16.gguf", "other/Model-Q6_K.gguf"]},
+    urlopen_fn=lambda request, timeout=None: FakeResponse(length=GB))
+check([item["file"] for item in nested] == ["small/Model-Q6_K.gguf"],
+      f"a file chosen inside a folder is offered that folder's precisions, "
+      f"and only those ({[item['file'] for item in nested]})")
 check(model_discovery.quantization_label("Model-Q6_K.gguf") == "Q6_K"
       and model_discovery.quantization_label("Model-Q6_K_L.gguf") == "Q6_K_L"
       and model_discovery.quantization_label("m-UD-Q4_K_M.gguf") == "UD-Q4_K_M",
       "each precision reads as itself instead of collapsing onto a shorter name")
+
+references = {name: model_discovery.ollama_reference({"repo": "org/x", "file": name})
+              for name in ("m-Q4_K_M.gguf", "m-UD-Q4_K_XL.gguf", "m-Q6_K.gguf",
+                           "m-Q6_K_L.gguf", "m-IQ4_XS.gguf", "m-BF16.gguf")}
+check(references == {
+    "m-Q4_K_M.gguf": "hf.co/org/x:Q4_K_M", "m-UD-Q4_K_XL.gguf": "hf.co/org/x:UD-Q4_K_XL",
+    "m-Q6_K.gguf": "hf.co/org/x:Q6_K", "m-Q6_K_L.gguf": "hf.co/org/x:Q6_K_L",
+    "m-IQ4_XS.gguf": "hf.co/org/x:IQ4_XS", "m-BF16.gguf": "hf.co/org/x:BF16"},
+      f"Ollama is asked for the whole precision, never a shortened one: {references}")
 
 shelf_screens = []
 original_shelf_ui = setup_ollama.terminal_ui.select

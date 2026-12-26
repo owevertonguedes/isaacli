@@ -1,0 +1,70 @@
+#cloud-config
+hostname: isaacli
+locale: @LOCALE@
+timezone: @TIMEZONE@
+keyboard: {layout: @KEYBOARD@}
+ssh_pwauth: false
+users:
+  - name: isaac
+    groups: [sudo, audio, video, plugdev]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys: ["@KEY@"]
+write_files:
+  # One dropped connection must not leave half a desktop: what was already
+  # downloaded stays, and the rest is tried again.
+  - path: /usr/local/sbin/isaacli-install
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      export DEBIAN_FRONTEND=noninteractive
+      for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 "$@" && exit 0
+        dpkg --configure -a
+        sleep 15
+      done
+      exit 1
+  # What tells isaacli it may run its unconfined agent tools here.
+  - path: /etc/isaacli-vm
+    content: "built by isaacli vm create\n"
+  - path: /etc/lightdm/lightdm.conf.d/50-isaacli.conf
+    content: |
+      [Seat:*]
+      autologin-user=isaac
+      autologin-session=xubuntu
+  - path: /etc/xdg/autostart/isaacli.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=isaacli agent
+      Exec=xfce4-terminal --title=isaacli --geometry=84x50+0+30 --hold --command="bash -lc 'isaacli agent; exec bash'"
+  - path: /usr/share/applications/isaacli.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=isaacli agent
+      Icon=utilities-terminal
+      Categories=Utility;
+      Exec=xfce4-terminal --title=isaacli --hold --command="bash -lc 'isaacli agent; exec bash'"
+runcmd:
+  - isaacli-install update
+  - >-
+    isaacli-install install -y
+    lightdm lightdm-gtk-greeter xubuntu-core xserver-xorg-video-all mousepad spice-vdagent qemu-guest-agent xdotool
+    scrot python3-pip python3-pil git ripgrep
+    bubblewrap build-essential
+  - curl -fsSL --retry 10 --retry-all-errors -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  - isaacli-install install -y /tmp/chrome.deb
+  # A machine nobody can unlock (no password) must never lock itself.
+  - apt-get purge -y light-locker xfce4-screensaver
+  - ln -sf /home/isaac/isaacli/isaacli /usr/local/bin/isaacli
+  # Two login managers would fight for the screen, and the automatic login is
+  # LightDM's.
+  - apt-get purge -y gdm3
+  - systemctl set-default graphical.target
+  # The seed disk is only there for the first boot; without it cloud-init would
+  # start over with an empty configuration.
+  - touch /etc/cloud/cloud-init.disabled
+  - command -v google-chrome xfce4-session xdotool scrot && touch /var/lib/isaacli-ready
+power_state: {mode: reboot, condition: true}

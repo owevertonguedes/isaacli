@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cheap tests for the local tools."""
+import json
 import re
 import sys
 import tempfile
@@ -474,6 +475,40 @@ check(history[0]["content"] == "contract" and history[1]["content"] == "fix the 
 check(all(m.get("tool_call_id") for m in history if m["role"] == "tool"),
       "a compacted result keeps the id its call is waiting on")
 
+# Each compaction makes a local server read the conversation again, so one has
+# to buy more than a step or two of work, and must not eat what was just asked for.
+def _long_session(results, size, last=0):
+    history = [{"role": "system", "content": "c" * 7_000},
+               {"role": "user", "content": "fix the bug"}]
+    for number in range(results):
+        history += [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"r{number}", "function": {
+                    "name": "shell", "arguments": json.dumps({"cmd": "x" * 400})}}]},
+            {"role": "tool", "tool_call_id": f"r{number}", "content": "y" * size}]
+    if last:
+        history[-1]["content"] = "z" * last
+    return history
+
+
+work = _long_session(17, 5_000)
+agent.fit_to_context(work, 32_768)
+room = agent.context_report(work, 32_768)
+check(room["used"] <= 32_768 * agent.COMPACTED_SHARE and room["compactable"] >= 3,
+      f"compacting once leaves room for many steps, and the newest results ({room})")
+check(all(len(m["content"]) < 500 for m in work
+          if m["content"].startswith(agent.COMPACTED_PREFIX)),
+      "a summary does not repeat a long call that is still right above it")
+unread = _long_session(3, 1_000, last=80_000)
+agent.fit_to_context(unread, 32_768)
+check(unread[-1]["content"].startswith(agent.COMPACTED_PREFIX),
+      "a result the model has not read is still taken when nothing else is enough")
+fresh = _long_session(9, 7_000, last=28_000)
+agent.fit_to_context(fresh, 32_768)
+check(fresh[-1]["content"] == "z" * 28_000
+      and sum(m["content"].startswith(agent.COMPACTED_PREFIX) for m in fresh) == 8,
+      "every older result goes before the one the model just asked for")
+
 # With nobody to ask there is still nobody to keep in the dark: the run is a
 # measurement script, it compacts to survive, and the log says what went.
 silent_history = [dict(m) for m in pressure_history]
@@ -651,6 +686,53 @@ agent.fit_to_context(
 check(len(still_offered) == 1,
       "a conversation that does hold compactable results is still offered the "
       "choice")
+
+# Asked for the tail, read_file answered with the head and said nothing.
+with tempfile.TemporaryDirectory() as tail_root:
+    original_root = tools.SANDBOX_ROOT
+    tools.SANDBOX_ROOT = Path(tail_root)
+    (Path(tail_root) / "digits.txt").write_text("0123456789")
+    try:
+        tail = tools.read_file("digits.txt", -3)
+        check("SHOWING BYTES 7-10 OF 10" in tail and "\n789\n" in tail,
+              f"a negative offset reads back from the end ({tail!r})")
+        check(tools.read_file("digits.txt", -99) == "0123456789",
+              "one longer than the file is the whole file")
+    finally:
+        tools.SANDBOX_ROOT = original_root
+
+# A size only a hand-edited file can hold. A negative one became a negative
+# read limit; a word stopped the program without naming the profile.
+import config
+with tempfile.TemporaryDirectory() as config_root:
+    config_file = Path(config_root) / "config.json"
+
+    def loaded_window(value):
+        config_file.write_text(json.dumps(
+            {"profiles": {"mine": {"model": "m", "num_ctx": value}}}))
+        try:
+            return config.load(config_file)["profiles"]["mine"]["num_ctx"]
+        except ValueError as error:
+            return str(error)
+
+    for bad in (-5, "abc", True, 1.5, [1]):
+        said = loaded_window(bad)
+        check(isinstance(said, str) and "'mine'" in said and repr(bad) in said
+              and str(config_file) in said,
+              f"a context size of {bad!r} is refused by file, profile and value")
+    check(loaded_window("16384") == 16384 and loaded_window(None) is None
+          and loaded_window(8192) == 8192, "a usable size is kept, as a number")
+    # The same hand, one level up: each of these loaded and broke later on.
+    for bad in ({"profiles": {"mine": None}}, {"profiles": {"mine": "qwen"}},
+                {"permissions": {"global": "rm"}},
+                {"permissions": {"workspaces": {"/x": "rm"}}}):
+        config_file.write_text(json.dumps(bad))
+        try:
+            said = config.load(config_file)
+        except ValueError as error:
+            said = str(error)
+        check(isinstance(said, str) and str(config_file) in said,
+              f"{bad} is refused by the file that holds it: {said}")
 
 
 print()

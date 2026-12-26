@@ -76,7 +76,7 @@ SESSION_IDLE_SECONDS = 10 * HEARTBEAT_SECONDS
 ACCELERATORS = {
     "NvidiaTeslaP100": {
         "label": "P100 16 GB", "vram_mb": 16384,
-        "overhead_mb": hardware.overhead_mb(1), "cuda_arch": "60",
+        "overhead_mb": hardware.overhead_mb(1),
         "gpu_count": 1,
         # What heads a column: short enough to sit above it, specific enough to
         # say which card the row was drawn against.
@@ -98,40 +98,41 @@ ACCELERATORS = {
     # for.
     "NvidiaTeslaT4": {
         "label": "T4 x2, 2 x 16 GB", "vram_mb": 30720,
-        "overhead_mb": hardware.overhead_mb(2), "cuda_arch": "75",
+        "overhead_mb": hardware.overhead_mb(2),
         "gpu_count": 2,
         "column": "T4 x2",
         "bandwidth_gbs": hardware.gpu_bandwidth("Tesla T4"),
     },
+    # Rented by the second from Modal, and read by cli_modal. They live here
+    # because fit, context and the model screen look a card up by this key.
+    # Prices are the ones on modal.com/pricing on 2026-12-25, GPU alone.
+    "Modal-A10": {
+        "label": "A10 24 GB", "vram_mb": 23028,
+        "overhead_mb": hardware.overhead_mb(1), "gpu_count": 1,
+        "column": "A10", "bandwidth_gbs": None, "usd_per_hour": 0.99,
+    },
+    "Modal-L40S": {
+        "label": "L40S 48 GB", "vram_mb": 46068,
+        "overhead_mb": hardware.overhead_mb(1), "gpu_count": 1,
+        "column": "L40S", "bandwidth_gbs": None, "usd_per_hour": 1.99,
+    },
+    "Modal-A100-80GB": {
+        "label": "A100 80 GB", "vram_mb": 81920,
+        "overhead_mb": hardware.overhead_mb(1), "gpu_count": 1,
+        "column": "A100-80GB", "bandwidth_gbs": None, "usd_per_hour": 2.69,
+    },
 }
 ACCELERATOR_PREFERENCE = ("NvidiaTeslaP100", "NvidiaTeslaT4")
-# The llama.cpp release every kernel runs, built for the card by the
-# preparation kernel and named into its dataset, so a new build is a new
-# dataset and never overwrites the one a running kernel mounted. b10502 served
-# from 2026-08-19 until Inkling 2 arrived: b13171 (2026-12-11) is the first
-# build kept here that loads `inkling2_loop` and carries #33726, the CUDA
-# fusion of its relative-position bias.
-LLAMA_CPP_BUILD = "b13171"
-# How the runtime is packaged, apart from what it was built from. r1 carried
-# only libcudart and leaned on the image for cuBLAS; the GPU image of December
-# 2026 (Python 3.13) stopped shipping libcublas.so.12, and the b13171 runtime
-# died loading on 2026-12-16 after the weight was already attached. r2 carries
-# every CUDA library the build links. The revision is in the name because the
-# name is the reuse key: under the old name the broken asset would be found,
-# verified by listing, and attached again.
-RUNTIME_PACKAGE_REVISION = "r2"
-# The CUDA libraries a runtime cannot be served without, as listed prefixes.
-RUNTIME_CUDA_LIBRARIES = ("libcudart.so", "libcublas.so", "libcublasLt.so")
+# The llama.cpp release every kernel runs, as upstream publishes it. While
+# upstream had no CUDA build for Linux this program compiled one in the user's
+# account, for half an hour, and kept it there as a dataset. The official pair
+# lands in the kernel in seconds, cuBLAS included, and there is
+# nothing left to prepare. Both files are pinned by digest: moving the build
+# means moving the three values together, from the release's own listing.
+LLAMA_CPP_BUILD = "b13672"
+LLAMA_CPP_SHA256 = "4928ade615afd9deae4fd56cf16e8ef476f9c6dfecaa9fd47966d7317c4ff18d"
+CUDART_SHA256 = "5c2abf4a8d9ea8d6ba024cd83b43d52460e451cd2db28d600c1138ae676a55c8"
 
-
-def runtime_name(cuda_arch):
-    """The prepared runtime's folder, archive stem and dataset body."""
-    return f"llama-cuda-sm{cuda_arch}-{LLAMA_CPP_BUILD}-{RUNTIME_PACKAGE_REVISION}"
-
-
-BINARY_DATASET_SLUGS = {
-    "75": f"isaacli-{runtime_name('75')}",
-}
 MODEL_DATASET_SLUGS = {
     "qwen38-27b": "isaacli-qwen38-27b-ud-q4-k-m",
 }
@@ -984,7 +985,8 @@ def models_for_accelerator(machine_shape, catalog_path=MODEL_CATALOG_PATH):
     selected = []
     for candidate in _load_model_candidates(catalog_path):
         report = model_discovery.fit_report(
-            candidate, accelerator["vram_mb"],
+            {**candidate, "recurrent_bytes": _resident_bytes(candidate)},
+            accelerator["vram_mb"],
             overhead_mb=accelerator["overhead_mb"], context=MODEL_CONTEXT,
         )
         if report["fits"]:
@@ -992,7 +994,6 @@ def models_for_accelerator(machine_shape, catalog_path=MODEL_CATALOG_PATH):
             model.update({
                 "machine_shape": machine_shape,
                 "machine_label": accelerator["label"],
-                "cuda_arch": accelerator["cuda_arch"],
                 "gpu_count": accelerator["gpu_count"],
                 "kv_bytes": report["kv_bytes"],
             })
@@ -1193,14 +1194,9 @@ def _preparation_slug(asset_slug):
 
 
 def _asset_refs(username, model):
-    binary_slug = BINARY_DATASET_SLUGS.get(
-        model.get("cuda_arch"),
-        f"isaacli-{runtime_name(model.get('cuda_arch', 'unknown'))}",
-    )
     model_slug = MODEL_DATASET_SLUGS.get(
         model.get("alias"), _model_dataset_slug(model["alias"]))
     return {
-        "binary": f"{username}/{binary_slug}",
         # Some weights are already published by somebody else, and a public
         # dataset attaches to a kernel like one's own does. Its files are
         # checked by name and size before anything is pushed.
@@ -1247,9 +1243,19 @@ def _available_asset_refs(executable, username, model, run_fn=subprocess.run,
         # cannot rebuild a weight that is split over several files.
         existing.add(model["dataset_ref"])
     available = {kind: ref for kind, ref in expected.items() if ref in existing}
-    for kind, ref in available.items():
-        _verify_asset_dataset(executable, ref, kind, model, run_fn, env)
+    for ref in available.values():
+        _verify_asset_dataset(executable, ref, model, run_fn, env)
     return available
+
+
+def _resident_bytes(model):
+    """What sits on the cards besides weights and cache, whatever the context.
+
+    The recurrent state of a hybrid model, and the draft model that proposes
+    tokens for the big one to confirm. Zero for a model with neither.
+    """
+    return int(model.get("recurrent_bytes") or 0) + int(
+        model.get("draft_bytes") or 0)
 
 
 def _needs_every_gpu(model):
@@ -1269,10 +1275,16 @@ def _needs_every_gpu(model):
     kv_bytes = model.get("kv_bytes")
     if not model.get("model_bytes") or kv_bytes is None:
         return True
+    # That figure was taken at MODEL_CONTEXT, to build the list. The kernel
+    # starts with the context the user chose from it, which can be 8x larger.
+    geometry = [model.get(key) for key in ("n_layers", "n_kv_heads", "head_dim")]
+    if None not in geometry:
+        kv_bytes = hardware.kv_cache_bytes(*geometry, _kernel_context(model))
     count = accelerator["gpu_count"]
     return not hardware.fits(
         model["model_bytes"], kv_bytes, accelerator["vram_mb"] // count,
-        overhead_mb=accelerator["overhead_mb"] // count)
+        overhead_mb=accelerator["overhead_mb"] // count,
+        fixed_bytes=_resident_bytes(model))
 
 
 def _tensor_split(model):
@@ -1327,14 +1339,16 @@ KERNEL_VALUE_PATTERNS = {
     "__DATASET_REF__": re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"),
     "__MODEL_ALIAS__": re.compile(r"[A-Za-z0-9_.-]+"),
     "__API_KEY__": re.compile(r"[A-Za-z0-9_-]+"),
-    "__CUDA_ARCH__": re.compile(r"[0-9]+"),
     "__LLAMA_BUILD__": re.compile(r"b[0-9]+"),
-    "__RUNTIME_REVISION__": re.compile(r"r[0-9]+"),
+    "__LLAMA_SHA256__": re.compile(r"[a-f0-9]{64}"),
+    "__CUDART_SHA256__": re.compile(r"[a-f0-9]{64}"),
     "__MACHINE_SHAPE__": re.compile(r"[A-Za-z0-9]+"),
     "__GPU_COUNT__": re.compile(r"[0-9]+"),
     "__SPLIT_MODE__": re.compile(r"[a-z]+"),
     "__TENSOR_SPLIT__": re.compile(r"[0-9]+(,[0-9]+)+"),
     "__CPU_TENSORS__": re.compile(r"[a-z0-9_]+"),
+    "__DRAFT_FILE__": re.compile(r"[A-Za-z0-9_./+ -]+"),
+    "__SAMPLING__": re.compile(r"(--[a-z-]+ [0-9.]+ ?)+"),
     "__CONTEXT__": re.compile(r"[0-9]+"),
     "__SERVER_VERBOSITY__": re.compile(r"[0-9]+"),
     "__SESSION_SECONDS__": re.compile(r"[0-9]+"),
@@ -1418,12 +1432,11 @@ def _context_ceiling(model):
     usable_per_card = max(
         0, accelerator["vram_mb"] - accelerator["overhead_mb"]) / count
     weights_per_card = model["model_bytes"] / count
-    # The recurrent state of a hybrid model is resident and does not grow with
-    # the context, so it comes out of the budget once rather than out of the
-    # ladder. Zero for a dense model.
-    recurrent_per_card = int(model.get("recurrent_bytes") or 0) / count
+    # What does not grow with the context comes out of the budget once rather
+    # than out of the ladder.
+    resident_per_card = _resident_bytes(model) / count
     budget_per_card = (usable_per_card * 1024 * 1024
-                       - weights_per_card - recurrent_per_card)
+                       - weights_per_card - resident_per_card)
     best = MODEL_CONTEXT
     for context in MODEL_CONTEXT_LADDER:
         kv_per_card = hardware.kv_cache_bytes(
@@ -1599,6 +1612,19 @@ def _server_verbosity(environ=None):
     return value
 
 
+# What the maker recommends beyond the temperature, which travels with each
+# request. The rest is the server's default for the session: llama.cpp's own
+# are not neutral, and a model tuned for others is a different model there.
+SAMPLING_KEYS = ("top_p", "top_k", "min_p")
+
+
+def _sampling_flags(model):
+    """The catalogue's sampling as llama-server flags, or ""."""
+    sampling = model.get("sampling") or {}
+    return " ".join(f"--{key.replace('_', '-')} {sampling[key]}"
+                    for key in SAMPLING_KEYS if key in sampling)
+
+
 def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
                    dataset_sources=None, session_seconds=SESSION_TIMEOUT_SECONDS):
     template_name = "flow-validation-cpu.py.tmpl" if validation_cpu else "gpu-server.py.tmpl"
@@ -1610,14 +1636,16 @@ def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
         "__MODEL_FILE__": model["file"],
         "__MODEL_ALIAS__": model["alias"],
         "__API_KEY__": api_key,
-        "__CUDA_ARCH__": model.get("cuda_arch", ""),
         "__LLAMA_BUILD__": LLAMA_CPP_BUILD,
-        "__RUNTIME_REVISION__": RUNTIME_PACKAGE_REVISION,
+        "__LLAMA_SHA256__": LLAMA_CPP_SHA256,
+        "__CUDART_SHA256__": CUDART_SHA256,
         "__MACHINE_SHAPE__": model.get("machine_shape", ""),
         "__GPU_COUNT__": str(model.get("gpu_count", 0)),
         "__SPLIT_MODE__": "layer" if _needs_every_gpu(model) else "none",
         "__TENSOR_SPLIT__": _tensor_split(model) if _needs_every_gpu(model) else "",
         "__CPU_TENSORS__": model.get("cpu_tensors", ""),
+        "__DRAFT_FILE__": model.get("draft_file", ""),
+        "__SAMPLING__": _sampling_flags(model),
         "__CONTEXT__": str(_kernel_context(model)),
         "__SERVER_VERBOSITY__": str(_server_verbosity()),
     }
@@ -1651,28 +1679,23 @@ def _render_kernel(folder, slug, model, api_key, validation_cpu=False,
     )
 
 
-def _render_preparation_kernel(folder, slug, cuda_arch, model=None,
-                               dataset_ref=""):
+def _render_preparation_kernel(folder, slug, model, dataset_ref):
     # This is the second file this program writes for Kaggle to run on the
     # user's own account, and it substitutes into a bare literal exactly like
     # the GPU one. The comment above `KERNEL_VALUE_PATTERNS` called rendering
     # the single point every value passes through, and that was only true of
     # one of the two renderers.
-    template_name = "prepare-weight-cpu.py.tmpl" if model else "prepare-assets-cpu.py.tmpl"
-    template = (TEMPLATE_DIR / template_name).read_text(
+    template = (TEMPLATE_DIR / "prepare-weight-cpu.py.tmpl").read_text(
         encoding="utf-8")
-    values = {"__CUDA_ARCH__": cuda_arch, "__LLAMA_BUILD__": LLAMA_CPP_BUILD,
-              "__RUNTIME_REVISION__": RUNTIME_PACKAGE_REVISION}
-    if model:
-        values.update({
-            "__MODEL_REPO__": model["repo"],
-            "__MODEL_FILE__": model["file"],
-            "__MODEL_URL__": model.get("file_url") or
-                f"https://huggingface.co/{model['repo']}/resolve/main/{model['file']}",
-            "__MODEL_BYTES__": str(model["model_bytes"]),
-            "__MODEL_SHA256__": model.get("sha256", ""),
-            "__DATASET_REF__": dataset_ref,
-        })
+    values = {
+        "__MODEL_REPO__": model["repo"],
+        "__MODEL_FILE__": model["file"],
+        "__MODEL_URL__": model.get("file_url") or
+            f"https://huggingface.co/{model['repo']}/resolve/main/{model['file']}",
+        "__MODEL_BYTES__": str(model["model_bytes"]),
+        "__MODEL_SHA256__": model.get("sha256", ""),
+        "__DATASET_REF__": dataset_ref,
+    }
     for marker, value in values.items():
         template = template.replace(marker, _kernel_value(marker, value))
     code_name = f"{slug.rsplit('/', 1)[-1]}.py"
@@ -1715,25 +1738,6 @@ def _wait_for_kernel(executable, slug, run_fn=subprocess.run, env=None,
     raise RuntimeError(t("cli.kaggle.prepare.kernel_timeout", slug=slug))
 
 
-def _publish_private_dataset(executable, folder, ref, title,
-                             run_fn=subprocess.run, env=None):
-    metadata = {
-        "id": ref,
-        "title": title[:50],
-        "licenses": [{"name": "other"}],
-        "isPrivate": True,
-    }
-    (folder / "dataset-metadata.json").write_text(
-        json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-    command = [str(executable), "datasets", "create", "-p", str(folder)]
-    result = run_fn(
-        command, check=False, capture_output=True, text=True, env=env)
-    output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
-    if result.returncode != 0 or "dataset creation error:" in output.lower():
-        debug.note("cli_kaggle._publish_private_dataset", output)
-        raise RuntimeError(t("cli.kaggle.prepare.publish_failed", ref=ref))
-
-
 def _dataset_files(executable, ref, run_fn=subprocess.run, env=None):
     files = {}
     page_token = None
@@ -1761,30 +1765,10 @@ def _dataset_files(executable, ref, run_fn=subprocess.run, env=None):
     return files
 
 
-def _runtime_tree_present(files, root):
-    """The runtime as Kaggle exposes it, which is an open tree, not the archive.
-
-    Kaggle extracts a published `.tar.gz`, so the archive that was uploaded is
-    never listed again and only this tree ever appears. Both the wait and the
-    later verification ask the same question through here: waiting for the
-    archive name instead burned the whole timeout on an asset that was already
-    complete, and reported a finished build as a failure.
-    """
-    return (
-        files.get(f"{root}/bin/llama-server", 0) > 0
-        and files.get(f"{root}/cloudflared-linux-amd64", 0) > 0
-        and any(name.startswith(f"{root}/bin/libggml-cuda.so") and size > 0
-                for name, size in files.items())
-        and all(any(name.startswith(f"{root}/lib/{library}") and size > 0
-                    for name, size in files.items())
-                for library in RUNTIME_CUDA_LIBRARIES)
-    )
-
-
 def _wait_for_dataset(executable, ref, expected_name, expected_size,
                       run_fn=subprocess.run, env=None,
                       timeout=DATASET_READY_TIMEOUT_SECONDS,
-                      poll=DATASET_READY_POLL_SECONDS, accept=None,
+                      poll=DATASET_READY_POLL_SECONDS,
                       stable_polls=DATASET_STABLE_POLLS):
     """Wait for an asset, and know when waiting can no longer help.
 
@@ -1828,12 +1812,6 @@ def _wait_for_dataset(executable, ref, expected_name, expected_size,
             files = None
         else:
             if files.get(expected_name) == expected_size:
-                clear()
-                return files
-            # The archive can be gone because Kaggle opened it, which is
-            # success, not absence. Only a caller that knows the shape of its
-            # own asset can tell those apart, so it says so here.
-            if accept is not None and accept(files):
                 clear()
                 return files
             if expected_name in files:
@@ -1880,26 +1858,19 @@ def dataset_file_name(file_name):
     return name[:-len("_file")] if name.endswith(".gguf_file") else name
 
 
-def _verify_asset_dataset(executable, ref, kind, model,
-                          run_fn=subprocess.run, env=None):
+def _verify_asset_dataset(executable, ref, model, run_fn=subprocess.run,
+                          env=None):
     files = _dataset_files(executable, ref, run_fn, env)
-    if kind == "model":
-        # Name and size, not a hash. Kaggle lists no hash, and the
-        # one public weight in the catalogue was hashed inside a kernel on
-        # 2026-12-22: both parts are unsloth's own, at revision d49b0dd682.
-        for name, expected in {model["file"]: model["model_bytes"],
-                               **(model.get("companion_files") or {})}.items():
-            actual = files.get(dataset_file_name(name))
-            if actual != expected:
-                raise RuntimeError(t(
-                    "cli.kaggle.dataset.divergent", ref=ref,
-                    expected=expected, actual=actual or 0))
-        return
-    archive = ref.split("/", 1)[-1].removeprefix("isaacli-") + ".tar.gz"
-    root = archive.removesuffix(".tar.gz")
-    if files.get(archive, 0) <= 0 and not _runtime_tree_present(files, root):
-        raise RuntimeError(t(
-            "cli.kaggle.dataset.file_missing", ref=ref, name=archive))
+    # Name and size, not a hash. Kaggle lists no hash, and the one public weight
+    # in the catalogue was hashed inside a kernel on 2026-12-22: both parts are
+    # unsloth's own, at revision d49b0dd682.
+    for name, expected in {model["file"]: model["model_bytes"],
+                           **(model.get("companion_files") or {})}.items():
+        actual = files.get(dataset_file_name(name))
+        if actual != expected:
+            raise RuntimeError(t(
+                "cli.kaggle.dataset.divergent", ref=ref,
+                expected=expected, actual=actual or 0))
 
 
 def _push_succeeded(result):
@@ -1908,119 +1879,42 @@ def _push_succeeded(result):
     return result.returncode == 0 and not any(text in output for text in refused)
 
 
-def _scratch_root():
-    """Stage hundreds of megabytes on disk, not in the machine's memory."""
-    root = config.cache_path()
-    root.mkdir(parents=True, exist_ok=True)
-    return str(root)
-
-
-def _prepare_assets(executable, username, model, available, input_fn,
-                    run_fn=subprocess.run, env=None):
-    expected = _asset_refs(username, model)
-    scratch = _scratch_root()
-    if "binary" not in available:
-        suffix = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-        slug = f"{username}/isaacli-prepare-cpu-{suffix}"
-        say(t("cli.kaggle.prepare.cpu", slug=slug))
+def _prepare_weight(executable, username, model, run_fn=subprocess.run,
+                    env=None):
+    """Publish the weight as a private dataset of this account, and name it."""
+    ref = _asset_refs(username, model)["model"]
+    say(t("cli.kaggle.prepare.weight",
+          size=units.gib(model["model_bytes"]), name=model["name"]))
+    slug = f"{username}/{_preparation_slug(ref.split('/', 1)[-1])}"
+    prior_state = _kernel_state(executable, slug, run_fn, env)
+    if prior_state in {"QUEUED", "RUNNING", "NEW_SCRIPT"}:
+        # A state is not a promise. This kernel was pushed with its own
+        # ceiling, so an age past that ceiling proves it is not going to
+        # finish, and entering the wait would buy four silent hours before
+        # failing anyway.
+        age = _kernel_age_seconds(executable, slug, run_fn, env)
+        if age is not None and age > PREPARATION_TIMEOUT_SECONDS:
+            raise RuntimeError(t(
+                "cli.kaggle.prepare.kernel_zombie", slug=slug,
+                age=round(age / 3600, 1),
+                limit=round(PREPARATION_TIMEOUT_SECONDS / 3600, 1)))
+        _wait_for_kernel(executable, slug, run_fn, env)
+    elif prior_state != "COMPLETE":
         with tempfile.TemporaryDirectory(
-                prefix="isaacli-kaggle-prepare-", dir=scratch) as temporary:
-            folder = Path(temporary)
-            _render_preparation_kernel(folder, slug, model["cuda_arch"])
+                prefix="isaacli-kaggle-weight-") as temporary:
+            _render_preparation_kernel(Path(temporary), slug, model, ref)
             result = run_fn([
                 str(executable), "kernels", "push", "-p", temporary,
                 "-t", str(PREPARATION_TIMEOUT_SECONDS),
-            ], check=False, env=env)
-            if result.returncode != 0:
+            ], check=False, capture_output=True, text=True, env=env)
+            if not _push_succeeded(result):
                 raise RuntimeError(t("cli.kaggle.push.failed"))
             _wait_for_kernel(executable, slug, run_fn, env)
-            output = folder / "output"
-            output.mkdir()
-            result = run_fn([
-                str(executable), "kernels", "output", slug, "-p", str(output),
-            ], check=False, env=env)
-            if result.returncode != 0:
-                raise RuntimeError(t("cli.kaggle.prepare.output_failed", slug=slug))
-            archives = list(output.rglob("llama-cuda-*.tar.gz"))
-            if len(archives) != 1:
-                raise RuntimeError(t("cli.kaggle.prepare.output_missing"))
-            dataset = folder / "binary-dataset"
-            dataset.mkdir()
-            # Moved, not copied: a second copy of the runtime archive buys
-            # nothing and doubles what has to fit while it is being published.
-            archive_name = archives[0].name
-            archive_size = archives[0].stat().st_size
-            archives[0].replace(dataset / archive_name)
-            _publish_private_dataset(
-                executable, dataset, expected["binary"],
-                f"isaacli CUDA runtime sm{model['cuda_arch']}", run_fn, env)
-            archive_root = archive_name.removesuffix(".tar.gz")
-            try:
-                _wait_for_dataset(
-                    executable, expected["binary"], archive_name, archive_size,
-                    run_fn, env,
-                    accept=lambda files: _runtime_tree_present(
-                        files, archive_root))
-            except RuntimeError:
-                # Half an hour of compiling already landed in the account, and
-                # a failure that does not say so reads as work to redo. The
-                # next run finds it by listing, so what is missing here is only
-                # the sentence.
-                say(t("cli.kaggle.prepare.published_anyway",
-                      ref=expected["binary"]))
-                raise
-            say(t("cli.kaggle.prepare.created", ref=expected["binary"]))
-            say(t("cli.kaggle.prepare.kernel_remove", slug=slug))
-        available["binary"] = expected["binary"]
-    if "model" not in available:
-        say(t("cli.kaggle.prepare.weight",
-              size=units.gib(model["model_bytes"]), name=model["name"]))
-        if input_fn(wrap_text(t("cli.kaggle.prepare.weight_confirm"))).strip().lower() == t(
-                "cli.kaggle.confirm_yes"):
-            with tempfile.TemporaryDirectory(
-                    prefix="isaacli-kaggle-weight-") as temporary:
-                folder = Path(temporary)
-                asset_slug = expected["model"].split("/", 1)[-1]
-                slug = f"{username}/{_preparation_slug(asset_slug)}"
-                prior_state = _kernel_state(executable, slug, run_fn, env)
-                if prior_state in {"QUEUED", "RUNNING", "NEW_SCRIPT"}:
-                    # A state is not a promise. This kernel was pushed with its
-                    # own ceiling, so an age past that ceiling proves it is not
-                    # going to finish, and entering the wait would buy four
-                    # silent hours before failing anyway.
-                    age = _kernel_age_seconds(executable, slug, run_fn, env)
-                    if age is not None and age > PREPARATION_TIMEOUT_SECONDS:
-                        raise RuntimeError(t(
-                            "cli.kaggle.prepare.kernel_zombie", slug=slug,
-                            age=round(age / 3600, 1),
-                            limit=round(PREPARATION_TIMEOUT_SECONDS / 3600, 1)))
-                    _wait_for_kernel(executable, slug, run_fn, env)
-                    _wait_for_dataset(
-                        executable, expected["model"], dataset_file_name(model["file"]),
-                        model["model_bytes"], run_fn, env)
-                    available["model"] = expected["model"]
-                    return available
-                if prior_state == "COMPLETE":
-                    _wait_for_dataset(
-                        executable, expected["model"], dataset_file_name(model["file"]),
-                        model["model_bytes"], run_fn, env)
-                    available["model"] = expected["model"]
-                    return available
-                _render_preparation_kernel(
-                    folder, slug, model["cuda_arch"], model, expected["model"])
-                result = run_fn([
-                    str(executable), "kernels", "push", "-p", temporary,
-                    "-t", str(PREPARATION_TIMEOUT_SECONDS),
-                ], check=False, capture_output=True, text=True, env=env)
-                if not _push_succeeded(result):
-                    raise RuntimeError(t("cli.kaggle.push.failed"))
-                _wait_for_kernel(executable, slug, run_fn, env)
-                _wait_for_dataset(
-                    executable, expected["model"], dataset_file_name(model["file"]),
-                    model["model_bytes"], run_fn, env)
-                say(t("cli.kaggle.prepare.created", ref=expected["model"]))
-            available["model"] = expected["model"]
-    return available
+    _wait_for_dataset(
+        executable, ref, dataset_file_name(model["file"]),
+        model["model_bytes"], run_fn, env)
+    say(t("cli.kaggle.prepare.created", ref=ref))
+    return ref
 
 
 def _write_log(sink, text):
@@ -2254,18 +2148,17 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
                     name = stamped.group(1) if stamped else "unreadable"
                     if stamped:
                         timing.setdefault(name, float(stamped.group(2)))
-                    # One site per phase, because `debug.note` reports once
-                    # per site, as with the VRAM readings above.
+                    # One site per phase, because `debug.note` has a ceiling
+                    # per site, as with the VRAM readings below.
                     debug.note(f"cli_kaggle.kernel_phase[{name}]",
                                stage[len(PHASE_PREFIX):].strip())
                 elif stage.startswith(VRAM_PREFIX) and stage not in announced:
                     announced.add(stage)
                     measurement = stage[len(VRAM_PREFIX):].strip()
                     # One site per moment measured, deliberately. `debug.note`
-                    # reports once per site, so naming them all after this
-                    # function would print the reading taken before the load
-                    # and drop the one taken after it, which is the only one
-                    # that says what the runtime costs.
+                    # has a ceiling per site, and the reading that says what
+                    # the runtime costs is the last one, so it must not share
+                    # a ceiling with whatever this function reports before it.
                     moment = measurement.split(":", 1)[0].strip()
                     debug.note(f"cli_kaggle.kernel_vram[{moment}]", measurement)
         finally:
@@ -2649,12 +2542,12 @@ def _forget_kernel_record(slug, config_file=None):
 
 def run_prepare_assets(input_fn=None, run_fn=subprocess.run, config_file=None,
                        home_dir=None, record_path=None, which_fn=shutil.which):
-    """Build the reusable Kaggle assets on their own, spending no GPU quota.
+    """Put the model's weight on the account on its own, spending no GPU quota.
 
     Preparation only ever existed grafted onto the GPU launch, so the one step
     that costs nothing could not be reached without starting the one that costs
-    hours. It is a CPU kernel and a private dataset, and it is what removes the
-    34 minute compile and download from the GPU clock afterwards.
+    hours. It is a CPU kernel and a private dataset, and it is what takes the
+    download of the weight off the GPU clock afterwards.
     """
     input_fn = input if input_fn is None else input_fn
     executable = install_kaggle_cli(
@@ -2678,29 +2571,22 @@ def run_prepare_assets(input_fn=None, run_fn=subprocess.run, config_file=None,
         return 1
     for ref in available.values():
         say(_asset_line(model, ref))
-    missing = [kind for kind in ("binary", "model") if kind not in available]
-    if not missing:
+    if "model" in available:
         say(t("cli.kaggle.prepare.nothing_missing", username=username))
         return 0
-    # Announcing both steps when only one is missing promises a CPU kernel that
-    # will not run, and the plan is the thing being consented to.
     say(t("cli.kaggle.prepare.plan", username=username))
-    if "binary" in missing:
-        say(t("cli.kaggle.prepare.plan_binary", arch=model["cuda_arch"]))
-    if "model" in missing:
-        say(t("cli.kaggle.prepare.plan_model",
-              size=units.gib(model["model_bytes"])))
+    say(t("cli.kaggle.prepare.plan_model",
+          size=units.gib(model["model_bytes"])))
     if input_fn(wrap_text(t("cli.kaggle.prepare.confirm"))).strip().lower() != t(
             "cli.kaggle.confirm_yes"):
         say(t("cli.kaggle.cancelled"))
         return 130
     try:
-        available = _prepare_assets(
-            executable, username, model, available, input_fn, run_fn, environment)
+        _prepare_weight(executable, username, model, run_fn, environment)
     except (OSError, RuntimeError) as error:
         say(t("cli.kaggle.failed", error=error))
         return 1
-    say(t("cli.kaggle.prepare.done", count=len(available)))
+    say(t("cli.kaggle.prepare.done"))
     return 0
 
 
@@ -3385,19 +3271,25 @@ def _replayable_model(model):
     """
     for marker, key in (("__MODEL_ALIAS__", "alias"), ("__MODEL_REPO__", "repo"),
                         ("__MODEL_FILE__", "file"),
-                        ("__CUDA_ARCH__", "cuda_arch"),
                         ("__MACHINE_SHAPE__", "machine_shape"),
                         ("__DATASET_REF__", "dataset_ref"),
-                        ("__CPU_TENSORS__", "cpu_tensors")):
+                        ("__CPU_TENSORS__", "cpu_tensors"),
+                        ("__DRAFT_FILE__", "draft_file")):
         try:
             _kernel_value(marker, model.get(key))
         except RuntimeError:
             return key
-    for key in ("model_bytes", "kv_bytes", "gpu_count", "n_layers",
-                "n_kv_heads", "head_dim"):
+    for key in ("model_bytes", "draft_bytes", "kv_bytes", "gpu_count",
+                "n_layers", "n_kv_heads", "head_dim"):
         value = model.get(key)
         if value is not None and not isinstance(value, (int, float)):
             return key
+    sampling = model.get("sampling")
+    if sampling is not None and not (
+            isinstance(sampling, dict) and set(sampling) <= set(SAMPLING_KEYS)
+            and all(isinstance(value, (int, float))
+                    for value in sampling.values())):
+        return "sampling"
     companions = model.get("companion_files")
     if companions is not None and not (
             isinstance(companions, dict)
@@ -3532,34 +3424,25 @@ def run_kaggle(validation_cpu=False, input_fn=None, run_fn=subprocess.run,
         except RuntimeError as error:
             say(t("cli.kaggle.failed", error=error))
             return 1
-        missing = [kind for kind in ("binary", "model") if kind not in available]
-        if missing:
-            # What this costs depends on which input is missing, and the
-            # difference is the whole point of having prepared them. Announcing
-            # a 34 minute compile to an account that already owns the compiled
-            # runtime overstates the price of the launch being consented to.
+        if "model" not in available:
             say(t("cli.kaggle.assets.missing", username=username))
-            if "binary" in missing:
-                say(t("cli.kaggle.assets.cost_build"))
-            if "model" in missing:
-                say(t("cli.kaggle.assets.cost_download",
-                      size=units.gib(model["model_bytes"])))
+            say(t("cli.kaggle.assets.cost_download",
+                  size=units.gib(model["model_bytes"])))
             if input_fn(wrap_text(t("cli.kaggle.prepare.confirm"))).strip().lower() == t(
                     "cli.kaggle.confirm_yes"):
                 try:
-                    available = _prepare_assets(
-                        executable, username, model, available, input_fn,
-                        run_fn, environment)
+                    available = {"model": _prepare_weight(
+                        executable, username, model, run_fn, environment)}
                 except (OSError, RuntimeError) as error:
                     say(t("cli.kaggle.failed", error=error))
                     return 1
-            if len(available) < 2:
+            if "model" not in available:
                 say(t("cli.kaggle.assets.self_contained"))
         dataset_sources = list(available.values())
         try:
-            for kind, ref in available.items():
+            for ref in dataset_sources:
                 _verify_asset_dataset(
-                    executable, ref, kind, model, run_fn, environment)
+                    executable, ref, model, run_fn, environment)
         except RuntimeError as error:
             say(t("cli.kaggle.failed", error=error))
             return 1

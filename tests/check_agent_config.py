@@ -119,6 +119,45 @@ assert msg["_usage"]["eval_duration"] == 562_500_000, (
     "the rate uses llama.cpp's own generation time, without the prompt")
 assert agent._usage_openai({"usage": {"completion_tokens": 2}})["eval_duration"] == 0, (
     "a server that reports no timing leaves the rate marked as approximate")
+
+# A server that fails halfway says why inside the stream, already under HTTP 200.
+# Skipped, a card out of memory was shown as a model with nothing to say.
+OUT_OF_MEMORY = "decode() failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
+for label, ask, body in (
+        ("OpenAI-compatible", lambda: agent.call_stream_api(
+            "m", [{"role": "user", "content": "hi"}], base_url="http://127.0.0.1:9/v1"),
+         b'data: {"choices":[{"delta":{"content":"He"}}]}\n\n'
+         b'data: {"error":{"code":500,"message":"' + OUT_OF_MEMORY.encode() + b'"}}\n\n'),
+        ("Ollama", lambda: agent.call_stream("m", [{"role": "user", "content": "hi"}]),
+         b'{"message":{"content":"He"}}\n{"error":"' + OUT_OF_MEMORY.encode() + b'"}\n')):
+    try:
+        agent.urllib.request.urlopen = lambda req, timeout=0, body=body: Response(body)
+        said = f"no error, {ask()!r}"
+    except RuntimeError as error:
+        said = str(error)
+    finally:
+        agent.urllib.request.urlopen = original
+    assert OUT_OF_MEMORY in said and "no error" not in said, f"{label}: {said}"
+
+# The machine can also go away without a word. Measured on 2026-12-26, when Modal
+# took a machine back: the stream just closed, and the screen said the model had
+# finished with nothing to say.
+for label, ask, cut, whole in (
+        ("OpenAI-compatible", lambda: agent.call_stream_api(
+            "m", [{"role": "user", "content": "hi"}], base_url="http://127.0.0.1:9/v1"),
+         b'data: {"choices":[{"delta":{"content":"He"}}]}\n\n',
+         b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'),
+        ("Ollama", lambda: agent.call_stream("m", [{"role": "user", "content": "hi"}]),
+         b'{"message":{"content":"He"}}\n', b'{"done":true,"done_reason":"stop"}\n')):
+    for body, expected in ((cut, "connection closed"), (cut + whole, "answer He")):
+        try:
+            agent.urllib.request.urlopen = lambda req, timeout=0, body=body: Response(body)
+            said = f"answer {ask()['content']}"
+        except RuntimeError as error:
+            said = str(error)
+        finally:
+            agent.urllib.request.urlopen = original
+        assert expected in said, f"{label}: expected {expected!r}, got {said!r}"
 print("AGENT API OK: OpenAI-compatible endpoint, streaming and tools are configurable")
 
 # A reasoning model can spend the whole window thinking: llama-server streams
@@ -1136,17 +1175,31 @@ loud = io.StringIO()
 debug.enable(True)
 try:
     with contextlib.redirect_stderr(loud):
-        debug.note("test.site", "first")
-        debug.note("test.site", "second from the same site")
+        for _ in range(3):
+            debug.note("test.site", "connection reset")
+        debug.note("test.site", "HTTP 401")
         debug.note("other.site", "from another site")
+        for attempt in range(40):
+            debug.note("loop.site", f"attempt {attempt}")
+        for error in (OSError("reset"), OSError("reset"), ValueError("bad key")):
+            try:
+                raise error
+            except (OSError, ValueError):
+                debug.swallowed("except.site")
 finally:
     debug.enable(False)
 printed = loud.getvalue()
-assert printed.count("test.site") == 1, (
-    "a site reports once per run, so a note inside a loop cannot bury the terminal")
-assert "second from the same site" not in printed
+assert printed.count("connection reset") == 1, (
+    "the same cause reports once, so a note inside a loop cannot bury the terminal")
+assert "HTTP 401" in printed, "a later, different cause at the same site is news"
+assert printed.count("loop.site") == debug.MAX_CAUSES_PER_SITE + 1, (
+    "text that changes on every turn is still a loop, and it has a ceiling")
+assert "further ones from here are hidden" in printed, "the ceiling is announced"
+assert printed.count("absorbed at except.site") == 2, (
+    "an absorbed exception follows the same rule: one per cause")
+assert "ValueError: bad key" in printed
 assert "other.site" in printed, "a different site still reports"
-print("DEBUG NOTE OK: silent by default, once per site when enabled")
+print("DEBUG NOTE OK: silent by default, once per cause when enabled")
 
 # A server that is not listening yet is the expected answer to a probe, and it
 # is reported as the line that names it. It used to arrive as a full traceback,

@@ -1224,6 +1224,34 @@ try:
     cli._approve_and_run("rm other.txt")
     check(exec_calls[-1] == ("rm other.txt", True),
           "a persisted rule authorizes an equivalent later call")
+    # A rule or a read names a program. It does not speak for what one line
+    # adds to it, so each of these asks, with every one of the rules saved.
+    for saved_rule in ("find", "ls", "git push"):
+        config.add_permission(permission_data, saved_rule)
+    config.save(permission_data, cli.config_file)
+    asked_about = []
+    builtins.input = lambda _prompt="": (asked_about.append(1), "n")[1]
+    for line in ("find . -name x -delete", "ls > notes.txt", "ls && rm -rf src",
+                 "rm a.txt; rm b.txt", "git push origin +main",
+                 "git push origin :main", "git -C push reset --hard",
+                 "git -C diff clean -fdx", "git --git-dir diff clean -f",
+                 "git -c core.pager=x status"):
+        asked_about.clear()
+        ran = len(exec_calls)
+        cli._approve_and_run(line)
+        check(asked_about and len(exec_calls) == ran,
+              f"a saved rule does not cover what this line adds: {line!r}")
+    cli._approve_and_run("git -C repo status")
+    check(exec_calls[-1] == ("git -C repo status", False),
+          "a read in another folder is still a read, and runs without asking")
+    for line in ("find . -name x", "git push origin main"):
+        asked_about.clear()
+        cli._approve_and_run(line)
+        check(not asked_about and exec_calls[-1] == (line, True),
+              f"and the plain command still runs on its rule: {line!r}")
+    builtins.input = lambda _prompt="": (_ for _ in ()).throw(EOFError())
+    check("Send one command per call" in cli._approve_and_run("ls | head"),
+          "with nobody to ask, the model still learns how to split the line")
     cli.permission_mode = "authorized_only"
     builtins.input = lambda _prompt="": "n"
     denied = cli._approve_and_run("git status")
@@ -2229,6 +2257,35 @@ def run_config(script):
         cli_config.terminal_ui.select = original_select
     return drawn, out.getvalue()
 
+
+# The screen is about the profile this session runs. `/model NAME` changes the
+# session and leaves the default alone, and the screen used to show and edit
+# the default, whoever was answering.
+other_config = root / "other-config" / "config.json"
+config.save({"default_profile": "first", "profiles": {
+    "first": {"model": "m1", "num_ctx": 8192, "thinking": "low"},
+    "second": {"model": "m1", "num_ctx": 65536, "thinking": "high"}}}, other_config)
+moved = app.IsaacCLI("m1", ".", 4, autostart_ollama=False, config_file=other_config)
+moved.announce_model_change = moved.redraw_session = lambda *_a: None
+same_drive, drive = drive, moved
+with redirect_stdout(io.StringIO()):
+    moved.internal_command("/model second")
+screen, _text = run_config([1, cli_config.WINDOW_CHOICES.index(32768), 5])
+check("64K" in screen[0][1][1],
+      f"/config shows the profile in use, not the default: {screen[0][1][1]}")
+kept = config.load(other_config)["profiles"]
+check(kept["first"]["num_ctx"] == 8192 and kept["second"]["num_ctx"] == 32768,
+      f"and a change there is written to that profile: {kept}")
+check(moved._persist_adjusted_thinking(), "a rejected reasoning effort is saved")
+kept = config.load(other_config)["profiles"]
+check(kept["first"]["thinking"] == "low" and kept["second"]["thinking"] is None,
+      f"in the profile that sent it, even when both name one model: {kept}")
+with redirect_stdout(io.StringIO()):
+    moved.internal_command("/model bare-name")
+screen, _text = run_config([5])
+check("8K" not in screen[0][1][1] and "32K" not in screen[0][1][1],
+      f"a model from no profile shows no profile's window: {screen[0][1][1]}")
+drive = same_drive
 
 # The command has to reach the screen. Everything below drives config_screen
 # directly, which would keep passing with the dispatch never wired up.

@@ -195,10 +195,14 @@ GH_ALLOWED = {
 }
 GH_FORBIDDEN_FLAGS = {"--web", "--show-token"}
 
-# push --force rewrites remote history and destroys other people's work if the
-# remote has moved on. That is why it never runs unasked, not why it is banned:
-# it is the user's repository, and the approval prompt flags it as destructive.
-PUSH_FORBIDDEN_FLAGS = {"--force", "-f", "--force-with-lease", "--force-if-includes"}
+# A push that rewrites or deletes remote history destroys other people's work.
+# That is why it never runs unasked, not why it is banned: it is the user's
+# repository, and the approval prompt flags it as destructive. The flags are the
+# ones that CANNOT do that, because git has too many spellings of the ones that
+# can (`-uf`, `--force-w`, `--force-with-lease=x`, `--mirror`, `-d`) to list.
+PUSH_SAFE_FLAGS = set(
+    "-u --set-upstream -v --verbose -q --quiet --progress -n --dry-run "
+    "--porcelain --tags --follow-tags --atomic --all".split())
 
 # The user's public known_hosts path (server public keys only, nothing secret) --
 # lets ssh validate the host without needing an interactive TTY for the "yes/no"
@@ -209,6 +213,10 @@ GH_CONFIG_HOST = Path(os.environ.get("GH_CONFIG_DIR", Path.home() / ".config" / 
 
 class Denied(Exception):
     """Command blocked before running. The message goes raw to the model and the screen."""
+
+
+class LineDenied(Denied):
+    """Refused for what this line does, whatever program it starts with."""
 
 
 def _git_global_config(key):
@@ -811,9 +819,9 @@ def _toolchain_mounts(root):
                 path_dirs.append(str(directory))
             continue
         if refusal is not None:
-            # Aggregated into a single note below: `debug.note` reports once per
-            # site, so one call per refusal would show the first and hide the
-            # rest, which is the silence this project refuses.
+            # Aggregated into a single note below: `debug.note` has a ceiling of
+            # causes per site, so one call per refusal could hide the last ones,
+            # which is the silence this project refuses.
             refused.append(f"{directory} ({refusal}; from {origin})")
             continue
         # A directory earns its mount by holding executables. This is the guard
@@ -969,7 +977,7 @@ def review(cmd, authorized=False):
     # something other than what was asked, so unapproved they are refused.
     shell_syntax = [p for p in parts if p in OPERATORS or "`" in p]
     if shell_syntax and not authorized:
-        raise Denied(
+        raise LineDenied(
             f"'{shell_syntax[0]}' does not run without asking: commands run "
             f"without a shell, so there is no pipe, redirection or chaining. "
             f"Send one command per call, or ask the user, who can approve this "
@@ -1001,25 +1009,29 @@ def review(cmd, authorized=False):
         for flag in ("-exec", "-execdir", "-delete", "-ok", "-okdir",
                      "-fprintf", "-fls", "-fprint"):
             if flag in parts:
-                raise Denied(
+                raise LineDenied(
                     f"'find {flag}' does not run without asking, because it "
                     f"acts instead of searching. Ask the user: they can approve "
                     f"it, or run a plain find and act with another command.")
 
     if program == "git":
-        sub = next((p for p in parts[1:] if not p.startswith("-")), None)
-        if sub is None:
-            raise Denied("name the git subcommand (e.g. git status)")
+        sub = git_subcommand(parts)
+        if sub is None and not authorized:
+            raise LineDenied(
+                "name the git subcommand first (e.g. git status). Before it "
+                "only -C DIR and --no-pager run without asking; for any other "
+                "option ask the user, who can approve this line as it is.")
         if sub not in GIT_ALLOWED and not authorized:
             raise Denied(
                 f"'git {sub}' does not run without asking. Ask the user: they "
                 f"can approve it. Runs unasked: {', '.join(sorted(GIT_ALLOWED))}")
-        if (sub == "push" and not authorized
-                and (set(parts[1:]) & PUSH_FORBIDDEN_FLAGS)):
-            raise Denied(
-                "push with --force rewrites remote history irreversibly, so it "
-                "does not run on its own. Ask the user: they can approve it. "
-                "A normal push (without --force) is allowed.")
+        if sub == "push" and not authorized and _push_needs_asking(parts):
+            raise LineDenied(
+                "only a plain push runs without asking. This one can rewrite or "
+                "delete remote history, go to an address that is not a "
+                "configured remote, or uses a flag that was not reviewed. Ask "
+                "the user: they can approve it. A normal push (git push origin "
+                "BRANCH) is allowed.")
 
     if program == "gh" and not authorized:
         route = tuple(p for p in parts[1:] if not p.startswith("-"))[:2]
@@ -1036,6 +1048,48 @@ def review(cmd, authorized=False):
                 + ", ".join(sorted(forbidden_flags)))
 
     return parts
+
+
+def git_subcommand(parts):
+    """What a git line runs, or None when an option before it hides that.
+
+    The first word without a dash is not it: in `git -C diff clean -fdx` that
+    word is a folder, and the line was taken for a `git diff`.
+    """
+    rest = parts[1:]
+    while rest and rest[0].startswith("-"):
+        if rest[0] == "-C":
+            rest = rest[2:]
+        elif rest[0] == "--no-pager":
+            rest = rest[1:]
+        else:
+            return None
+    return rest[0] if rest else None
+
+
+def line_needs_approval(cmd):
+    """Why a saved rule for the program is not enough for this line, or ""."""
+    try:
+        review(cmd)
+    except LineDenied as error:
+        return str(error)
+    except Denied:
+        pass
+    return ""
+
+
+def _push_needs_asking(parts):
+    """Whether a push is anything but a plain one to a configured remote.
+
+    A refspec forces with a leading `+` and deletes with a leading `:`, no flag
+    involved. A remote written as a URL or a path sends the repository somewhere
+    the user never configured.
+    """
+    if any(p.startswith("-") and p not in PUSH_SAFE_FLAGS for p in parts[1:]):
+        return True
+    remote, *refspecs = [p for p in parts[1:] if not p.startswith("-")][1:] or [""]
+    return (":" in remote or "/" in remote
+            or any(ref.startswith(("+", ":")) for ref in refspecs))
 
 
 def _needs_network(parts, authorized=False):
