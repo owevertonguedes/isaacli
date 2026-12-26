@@ -370,6 +370,23 @@ except llama_cpp.InstallError:
 else:
     check(False, "an install that could not prove itself records nothing and leaves nothing")
 
+# A directory with files nobody recorded is refused, and nothing in it is touched.
+foreign_home = root / "foreign-home"
+foreign_file = llama_cpp.install_root(foreign_home) / "mine.txt"
+foreign_file.parent.mkdir(parents=True)
+foreign_file.write_text("not isaacli's", encoding="utf-8")
+try:
+    llama_cpp.install(asset, record_path=root / "foreign-install.json",
+                      home_dir=foreign_home, urlopen_fn=download_urlopen,
+                      run_fn=working_run, cache_dir=root / "cache")
+except llama_cpp.InstallError as error:
+    check("already has files" in str(error)
+          and foreign_file.read_text(encoding="utf-8") == "not isaacli's"
+          and not (root / "foreign-install.json").exists(),
+          "a directory with somebody else's files is refused and left as it was")
+else:
+    check(False, "a directory with somebody else's files is refused and left as it was")
+
 # --- recognising whose llama-server this is ----------------------------------
 
 found, owner = llama_cpp.find_server(record_path=record_path)

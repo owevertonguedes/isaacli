@@ -876,7 +876,7 @@ def install(asset, record_path=None, home_dir=None,
     over.
     """
     root = install_root(home_dir)
-    if root.exists() and any(root.iterdir()) and not installed(record_path, home_dir):
+    if root.exists() and any(root.iterdir()) and not installed(record_path):
         # Something is already there that this program did not put there, or
         # did not finish putting there. Refusing beats overwriting somebody's
         # directory, and the message says which directory to look at.
