@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cheap tests for the local tools."""
+import json
 import re
 import sys
 import tempfile
@@ -665,6 +666,28 @@ with tempfile.TemporaryDirectory() as tail_root:
               "one longer than the file is the whole file")
     finally:
         tools.SANDBOX_ROOT = original_root
+
+# A size only a hand-edited file can hold. A negative one became a negative
+# read limit; a word stopped the program without naming the profile.
+import config
+with tempfile.TemporaryDirectory() as config_root:
+    config_file = Path(config_root) / "config.json"
+
+    def loaded_window(value):
+        config_file.write_text(json.dumps(
+            {"profiles": {"mine": {"model": "m", "num_ctx": value}}}))
+        try:
+            return config.load(config_file)["profiles"]["mine"]["num_ctx"]
+        except ValueError as error:
+            return str(error)
+
+    for bad in (-5, "abc", True, 1.5, [1]):
+        said = loaded_window(bad)
+        check(isinstance(said, str) and "'mine'" in said and repr(bad) in said
+              and str(config_file) in said,
+              f"a context size of {bad!r} is refused by file, profile and value")
+    check(loaded_window("16384") == 16384 and loaded_window(None) is None
+          and loaded_window(8192) == 8192, "a usable size is kept, as a number")
 
 
 print()

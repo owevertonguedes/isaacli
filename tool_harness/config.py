@@ -104,12 +104,31 @@ def load(path=None):
     data.setdefault("language", None)
     data.setdefault("default_profile", None)
     data.setdefault("profiles", {})
+    for name, item in data["profiles"].items():
+        if isinstance(item, dict) and "num_ctx" in item:
+            item["num_ctx"] = _window(item["num_ctx"], name, target)
     permissions = data.setdefault("permissions", {})
     if not isinstance(permissions, dict):
         permissions = data["permissions"] = {}
     permissions.setdefault("global", [])
     permissions.setdefault("workspaces", {})
     return data
+
+
+def _window(value, name, target):
+    """A profile's context size, or an error that says where the bad one is.
+
+    Only a file edited by hand holds a bad one. Let through, a negative size
+    became a negative read limit, and a word stopped the program with a
+    message that named neither the profile nor the file.
+    """
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if value is None or (type(value) is int and value >= 0):
+        return value
+    raise ValueError(
+        f"invalid configuration in {target}: profile {name!r} has num_ctx = "
+        f"{value!r}, which must be a whole number of tokens")
 
 
 def permission_rules(data, workspace):
