@@ -111,6 +111,17 @@ CHARS_PER_TOKEN = context_budget.CHARS_PER_TOKEN
 # How much of the window the request may occupy. The rest is the answer, and a
 # request that fills the window leaves the model no room to reply.
 CONTEXT_INPUT_SHARE = 0.75
+# How much of the window a compaction leaves occupied. Every compaction changes
+# the conversation near its start, so a local server reads all of it again:
+# stopping at half the window did that about 18 times in four hours, a third of
+# the time. Replaying those conversations with this share and the shorter
+# summary below read a third fewer tokens again, for 9% more results summarised.
+# Lower than this saves little more and forgets more, most of all in a small
+# window.
+COMPACTED_SHARE = 0.4
+# How much of a call's arguments its summary repeats. The call itself stays in
+# the conversation, whole, right above it.
+SUMMARY_ARGUMENTS = 80
 COMPACTED_PREFIX = "... ISAACLI COMPACTED THIS RESULT"
 
 
@@ -217,13 +228,14 @@ def _summarise_result(msg, index, num_ctx):
     content = msg.get("content") or ""
     stripped = content.strip()
     opening = stripped.splitlines()[0][:120] if stripped else ""
+    arguments = call.get("arguments") or ""
+    if len(arguments) > SUMMARY_ARGUMENTS:
+        arguments = arguments[:SUMMARY_ARGUMENTS] + "..."
     return (
-        f"{COMPACTED_PREFIX}: {call.get('name') or 'a tool'}"
-        f"({call.get('arguments') or ''}) returned {len(content)} characters, "
-        f"summarised here to keep this conversation inside the {num_ctx} token "
-        f"window it runs in. Nothing on disk changed. It began: {opening} ... "
-        f"The full result is kept in the saved session, and running the same "
-        f"call again returns it in full.")
+        f"{COMPACTED_PREFIX}: {call.get('name') or 'a tool'}({arguments}) "
+        f"returned {len(content)} characters, too many for the {num_ctx} token "
+        f"window. It began: {opening} ... Nothing on disk changed. Run the same "
+        f"call again for all of it.")
 
 
 def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
@@ -285,9 +297,16 @@ def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
     # on it, or the same warning is waiting on the very next step. The distance
     # below it is the room one more tool result needs, which is the same number
     # the trigger reserves, so nothing new is chosen here.
-    target = report["budget"] - report["headroom"]
-    for msg in messages:
-        if used <= target:
+    #
+    # A result newer than the model's last message has not been read by it yet.
+    # Those are only touched when the older ones were not enough to end the
+    # pressure, and only as far as that takes.
+    needed = report["budget"] - report["headroom"]
+    target = min(needed, int(num_ctx * COMPACTED_SHARE))
+    unread = max((position for position, msg in enumerate(messages)
+                  if msg.get("role") == "assistant"), default=-1)
+    for position, msg in enumerate(messages):
+        if used <= (needed if position > unread else target):
             break
         if not _compactable(msg):
             continue
