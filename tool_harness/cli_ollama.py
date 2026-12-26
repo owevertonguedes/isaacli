@@ -423,6 +423,9 @@ class OllamaMixin:
             try:
                 llama_cpp.ensure_prompt_cache(autostart["cmd"])
                 command = llama_cpp.bounded_memory(autostart["cmd"])
+                if warn and "--cache-disk" in autostart["cmd"] and (
+                        "--cache-disk" not in command):
+                    say(_color(t("cli.local_server.no_disk_cache"), "warn"))
                 with log_path.open("wb") as log:
                     self.autostart_proc = subprocess.Popen(
                         command, stdin=subprocess.DEVNULL,

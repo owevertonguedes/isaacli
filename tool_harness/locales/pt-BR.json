@@ -391,6 +391,7 @@
   "api.model.suggestion": "; opções parecidas: {options}",
   "setup.incomplete": "Setup não concluído. Execute /setup para tentar de novo.",
   "cli.local_server.starting": "Iniciando {name}...",
+  "cli.local_server.no_disk_cache": "Sobra pouca memória ao lado deste modelo para guardar em disco o que ele já leu, então desta vez ele vai ler de novo.",
   "cli.local_server.start_failed": "Não consegui iniciar {name}: {error}",
   "api.key.prompt.local": "Chave de API (Enter para pular: este endpoint é local): ",
   "api.autostart.title": "Iniciar este servidor automaticamente?",

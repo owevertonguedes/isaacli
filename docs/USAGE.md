@@ -147,7 +147,7 @@ The files hold your prompts as plain text. They live in `~/.cache/isaacli/prompt
 
 ### A model larger than the card
 
-What does not fit on the card stays in system RAM, mapped from the file. llama-server also uses RAM to remember old conversations, up to 8 GiB, and on a small machine that pushes the model out of memory: every word is then read from disk again. When it starts a local server, isaacli works out how much RAM is left after the weights and holds that memory to half of it. A machine with room to spare is left alone, and `--cache-ram` or `--ctx-checkpoints` written by you in the profile's command are kept as they are. `--debug` shows the numbers.
+What does not fit on the card stays in system RAM, mapped from the file. llama-server also uses RAM to remember old conversations, up to 8 GiB, and on a small machine that pushes the model out of memory: every word is then read from disk again. When it starts a local server, isaacli works out how much RAM is left after the weights and holds that memory to half of it. A machine with room to spare is left alone, and `--cache-ram` or `--ctx-checkpoints` written by you in the profile's command are kept as they are. When not even one conversation would fit, prompts are not kept on disk for that start, and isaacli says so. `--debug` shows the numbers.
 
 ### Local servers you run yourself
 

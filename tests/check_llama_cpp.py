@@ -659,6 +659,27 @@ check(_bounded("-ngl", "99")["--cache-ram"] > _bounded()["--cache-ram"]
       "each leave a different amount")
 check(_bounded("-ngl", "0") == _bounded(devices="") != _bounded("-ngl", "99"),
       "a command that puts no layer on the card leaves them all in RAM")
+_disk = ("--cache-disk", "/tmp/p", "--cache-disk-max-size", "2048")
+
+
+def _keeps_disk(ram):
+    original = gguf.whole_model
+    gguf.whole_model = lambda _path: (_moe, {"recurrent_bytes": 252 * _MIB})
+    try:
+        result = llama_cpp.bounded_memory(
+            ["/bin/llama-server", "-m", "/m.gguf", *_split, *_disk], available_mb=ram,
+            run_fn=lambda arguments, **_k: type("R", (), {
+                "stdout": _flags if "--help" in arguments else _card,
+                "stderr": "", "returncode": 0})(),
+            gpus=[{"name": "NVIDIA GeForce GTX 1650"}])
+    finally:
+        gguf.whole_model = original
+    return [word in result for word in _disk]
+
+
+check(_keeps_disk(9_400) == [False] * 4 and _keeps_disk(12_000) == [True] * 4,
+      "prompts on disk are given up only where not even one would fit in the memory "
+      "they pass through")
 check(set(_bounded(*_split, state_mb=0)) == {"--cache-ram"},
       "a model without recurrent state makes no checkpoints to limit")
 check(_bounded(*_split, "--cache-ram", "77", "-ctxcp", "9") == {},

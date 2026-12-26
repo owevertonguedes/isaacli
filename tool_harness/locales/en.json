@@ -391,6 +391,7 @@
   "api.model.suggestion": "; similar options: {options}",
   "setup.incomplete": "Setup not completed. Run /setup to try again.",
   "cli.local_server.starting": "Starting {name}...",
+  "cli.local_server.no_disk_cache": "There is too little free RAM beside this model to keep read prompts on disk, so this start will read them again.",
   "cli.local_server.start_failed": "Could not start {name}: {error}",
   "api.key.prompt.local": "API key (press Enter to skip: this endpoint is local): ",
   "api.autostart.title": "Start this server automatically?",

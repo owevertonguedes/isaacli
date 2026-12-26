@@ -697,21 +697,30 @@ def bounded_memory(command, run_fn=subprocess.run, available_mb=None, gpus=None)
     checkpoint_mb = (shape.get("recurrent_bytes") or 0) / (
         hardware.DEFAULT_PARALLEL_SEQUENCES * 2**20)
     cache_mb = spare // 2 if checkpoint_mb else spare
-    bounded = list(command)
+    bounded, added = list(command), []
     if ("--ctx-checkpoints" in help_text and checkpoint_mb
             and not _option(command, "--ctx-checkpoints", "-ctxcp",
                             "--swa-checkpoints")):
         keep = max(MIN_CHECKPOINTS, int(spare // 2 // checkpoint_mb))
         if keep < SERVER_CHECKPOINTS:
-            bounded += ["--ctx-checkpoints", str(keep)]
+            added += ["--ctx-checkpoints", str(keep)]
     if ("--cache-ram" in help_text and cache_mb < SERVER_CACHE_RAM_MB
             and not _option(command, "--cache-ram", "-cram")):
-        bounded += ["--cache-ram", str(cache_mb)]
+        added += ["--cache-ram", str(cache_mb)]
+        # A conversation reaches the disk through this memory, with its state
+        # and its checkpoints. One that cannot fit is never saved, and the
+        # server does not say so: the caller sees the option gone and does.
+        if "--cache-disk" in command and (
+                cache_mb <= checkpoint_mb * (MIN_CHECKPOINTS + 1)):
+            for option in ("--cache-disk", "--cache-disk-max-size"):
+                if option in bounded:
+                    at = bounded.index(option)
+                    del bounded[at:at + 2]
     debug.note("llama_cpp.bounded_memory",
                f"{room} MiB free, {weights} MiB of weights stay in RAM, "
                f"{checkpoint_mb:.0f} MiB per checkpoint: "
-               f"{' '.join(bounded[len(command):]) or 'nothing to limit'}")
-    return bounded
+               f"{' '.join(added) or 'nothing to limit'}")
+    return bounded + added
 
 
 def server_command(executable, model_path, context, device=None, host="127.0.0.1",
