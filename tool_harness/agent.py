@@ -650,6 +650,18 @@ def _raise_stream_error(data):
         raise RuntimeError(f"API: {said or error}")
 
 
+def _raise_cut_stream(ended):
+    """An answer that was finished says so, and one that was cut does not.
+
+    When the machine behind the endpoint goes away the connection just closes,
+    which reads exactly like the end of the answer. Taken as one, the screen
+    blamed the model for saying nothing, or showed half an answer as whole.
+    """
+    if not ended:
+        raise RuntimeError("API: the connection closed before the answer ended; "
+                           "the server may have stopped or restarted")
+
+
 def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                     on_token=None, tools_schema=None, thinking=None,
                     api_key=None, base_url=None, on_progress=None, seed=None,
@@ -674,6 +686,7 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
     usage = {"prompt_eval_count": 0, "eval_count": 0, "total_duration": 0}
     thinking_rejected = False
     finish_reason = None
+    ended = False
     try:
         response = _urlopen_api(payload, api_key, base_url)
     except urllib.error.HTTPError as e:
@@ -696,6 +709,7 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                 continue
             text = text[5:].strip()
             if text == "[DONE]":
+                ended = True
                 break
             try:
                 data = json.loads(text)
@@ -739,6 +753,8 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                     on_progress(progress)
                 acc["function"]["name"] += f.get("name") or ""
                 acc["function"]["arguments"] += f.get("arguments") or ""
+    # Not every compatible server sends both marks, so either one is enough.
+    _raise_cut_stream(ended or finish_reason)
     _remember_rate_limit_usage(payload, base_url, {
         "prompt_tokens": usage["prompt_eval_count"],
         "completion_tokens": usage["eval_count"],
@@ -805,6 +821,7 @@ def call_stream(model, messages, use_tools=True, temperature=0.0, on_token=None,
     tc_acc = {}  # index -> accumulated tool_call (whole name, arguments in chunks)
     usage = {"prompt_eval_count": 0, "eval_count": 0, "total_duration": 0}
     finish_reason = None
+    ended = False
     with urllib.request.urlopen(req, timeout=600) as r:
         for line in r:
             line = line.decode("utf-8", errors="replace").strip()
@@ -817,6 +834,7 @@ def call_stream(model, messages, use_tools=True, temperature=0.0, on_token=None,
                 continue
             _raise_stream_error(data)
             if data.get("done"):
+                ended = True
                 usage = _usage(data)
                 finish_reason = data.get("done_reason")
             thought = delta.get("thinking")
@@ -852,6 +870,7 @@ def call_stream(model, messages, use_tools=True, temperature=0.0, on_token=None,
                     args = f["arguments"]
                     acc["function"]["arguments"] += (
                         args if isinstance(args, str) else json.dumps(args))
+    _raise_cut_stream(ended)
     text = "".join(content)
     # Some Qwen models via Ollama occasionally put the whole answer in
     # message.thinking and finish with message.content empty. Without this
