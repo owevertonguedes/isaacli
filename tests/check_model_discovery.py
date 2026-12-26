@@ -998,6 +998,15 @@ check(model_discovery.quantization_label("Model-Q6_K.gguf") == "Q6_K"
       and model_discovery.quantization_label("m-UD-Q4_K_M.gguf") == "UD-Q4_K_M",
       "each precision reads as itself instead of collapsing onto a shorter name")
 
+references = {name: model_discovery.ollama_reference({"repo": "org/x", "file": name})
+              for name in ("m-Q4_K_M.gguf", "m-UD-Q4_K_XL.gguf", "m-Q6_K.gguf",
+                           "m-Q6_K_L.gguf", "m-IQ4_XS.gguf", "m-BF16.gguf")}
+check(references == {
+    "m-Q4_K_M.gguf": "hf.co/org/x:Q4_K_M", "m-UD-Q4_K_XL.gguf": "hf.co/org/x:UD-Q4_K_XL",
+    "m-Q6_K.gguf": "hf.co/org/x:Q6_K", "m-Q6_K_L.gguf": "hf.co/org/x:Q6_K_L",
+    "m-IQ4_XS.gguf": "hf.co/org/x:IQ4_XS", "m-BF16.gguf": "hf.co/org/x:BF16"},
+      f"Ollama is asked for the whole precision, never a shortened one: {references}")
+
 shelf_screens = []
 original_shelf_ui = setup_ollama.terminal_ui.select
 try:

@@ -1747,9 +1747,9 @@ def live_candidates(catalog_path, translate=None, urlopen_fn=urllib.request.urlo
 
 
 def ollama_reference(model):
-    match = re.search(
-        r"(?i)(?:^|[-_.])(iq\d+_[a-z0-9]+|q\d+_[a-z0-9]+)(?:[-_.]|\.gguf$)",
-        model["file"],
-    )
-    selector = match.group(1) if match else Path(model["file"]).stem
-    return f"hf.co/{model['repo']}:{selector}"
+    """The name Ollama pulls this exact file by.
+
+    Hugging Face answers 400 to a shortened precision (`Q4_K` for `Q4_K_M`), so
+    the label is the whole one, the same the screen showed.
+    """
+    return f"hf.co/{model['repo']}:{quantization_label(model['file'])}"
