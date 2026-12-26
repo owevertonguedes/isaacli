@@ -9,6 +9,7 @@ Every read here is bounded by the size of the file being read. A truncated or
 hostile file must fail with a reason, never make this allocate a length it just
 read out of that same file.
 """
+import re
 import struct
 from pathlib import Path
 
@@ -387,6 +388,28 @@ def geometry(path):
     except OSError as error:
         raise GGUFError(str(error)) from error
     return header_geometry(header, path.stem)
+
+
+def whole_model(path):
+    """Every tensor of a model and its size, across shards, plus its geometry.
+
+    A split model keeps its description in the first file and may keep most of
+    its bytes in the others.
+    """
+    path = Path(path)
+    split = re.fullmatch(r"(.+)-00001-of-(\d{5})\.gguf", path.name)
+    files = [path] if not split else [
+        path.with_name(f"{split[1]}-{number:05}-of-{split[2]}.gguf")
+        for number in range(1, int(split[2]) + 1)]
+    tensors = {}
+    for file in files:
+        try:
+            with file.open("rb") as handle:
+                header = read_header(handle, file.stat().st_size, tensors=True)
+        except OSError as error:
+            raise GGUFError(str(error)) from error
+        tensors.update(header.get("tensor_bytes") or {})
+    return tensors, geometry(path)
 
 
 def header_geometry(header, name):

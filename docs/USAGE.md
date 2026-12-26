@@ -145,6 +145,10 @@ A local model reads the system prompt and the project instructions again every t
 
 The files hold your prompts as plain text. They live in `~/.cache/isaacli/prompts`, in a folder only your user can open, limited to a twentieth of the disk that was free at setup, and `isaacli uninstall --purge` removes them. llama.cpp marks the option as experimental.
 
+### A model larger than the card
+
+What does not fit on the card stays in system RAM, mapped from the file. llama-server also uses RAM to remember old conversations, up to 8 GiB, and on a small machine that pushes the model out of memory: every word is then read from disk again. When it starts a local server, isaacli works out how much RAM is left after the weights and holds that memory to half of it. A machine with room to spare is left alone, and `--cache-ram` or `--ctx-checkpoints` written by you in the profile's command are kept as they are. `--debug` shows the numbers.
+
 ### Local servers you run yourself
 
 A base endpoint on `localhost`, `127.0.0.1` or `::1` needs no API key: a server

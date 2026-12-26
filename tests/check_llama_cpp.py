@@ -588,6 +588,94 @@ check(llama_cpp.supports_prompt_cache("x", _help("--cache-disk-max-size N"))
       and not llama_cpp.supports_prompt_cache("x", _broken),
       "a build without the option, or one that does not run, is never offered it")
 
+# --- what the server may hoard, against the RAM the weights need -------------
+
+# Two old conversations and a long one took 2.8 GB of a 12 GB machine, the
+# kernel dropped the mapped weights to make room, and every token read them
+# back from disk: 8 tokens per second became 0.25.
+import gguf
+from gguf_fixture import write_gguf, dense_keys, tensor_directory
+
+_MIB = 2**20
+_shard_dir = Path(tempfile.mkdtemp(prefix="isaacli-shards-"))
+_first = write_gguf(_shard_dir / "m-00001-of-00002.gguf", dense_keys(), tensor_count=2,
+                    body=tensor_directory([("token_embd.weight", 0),
+                                           ("blk.0.ffn_up_exps.weight", 4096)]))
+_second = write_gguf(_shard_dir / "m-00002-of-00002.gguf", {}, tensor_count=1,
+                     body=tensor_directory([("per_layer_token_embd.weight", 0)]))
+for _file, _size in ((_first, 5 * _MIB), (_second, 9 * _MIB)):
+    os.truncate(_file, _size)
+_tensors, _shape = gguf.whole_model(_first)
+check(set(_tensors) == {"token_embd.weight", "blk.0.ffn_up_exps.weight",
+                        "per_layer_token_embd.weight"}
+      and _tensors["per_layer_token_embd.weight"] > 8 * _MIB
+      and _shape["n_layers"] == 28,
+      f"a split model is weighed whole, and described by its first file ({_tensors})")
+
+_moe = {"token_embd.weight": 200 * _MIB, "output.weight": 800 * _MIB,
+        "blk.0.ffn_up_exps.weight": 4000 * _MIB, "blk.1.ffn_up_exps.weight": 4000 * _MIB,
+        "per_layer_token_embd.weight": 11000 * _MIB}
+_flags = "--cache-ram N  --ctx-checkpoints N"
+_card = "  Vulkan0: NVIDIA GeForce GTX 1650 (4096 MiB, 3900 MiB free)\n"
+
+
+def _bounded(*extra, ram=10_000, state_mb=252, help_text=_flags, devices=_card,
+             command=("/bin/llama-server", "-m", "/m.gguf"), whole=None):
+    def run(arguments, **_kwargs):
+        text = help_text if "--help" in arguments else devices
+        return type("R", (), {"stdout": text, "stderr": "", "returncode": 0})()
+    original = gguf.whole_model
+    gguf.whole_model = whole or (
+        lambda _path: (_moe, {"recurrent_bytes": state_mb * _MIB}))
+    try:
+        command = [*command, *extra]
+        result = llama_cpp.bounded_memory(
+            command, run_fn=run, available_mb=ram,
+            gpus=[{"name": "NVIDIA GeForce GTX 1650"}])
+    finally:
+        gguf.whole_model = original
+    check(result[:len(command)] == command, f"the command itself is kept ({extra})")
+    added = result[len(command):]
+    return {name: int(value) for name, value in zip(added[::2], added[1::2])}
+
+
+_split = ("-ngl", "99", "--n-cpu-moe", "2")
+_tight = _bounded(*_split, ram=9_400)
+check(_tight["--ctx-checkpoints"] == llama_cpp.MIN_CHECKPOINTS
+      and 0 < _tight["--cache-ram"] < 500,
+      f"with the experts filling the RAM, almost nothing is hoarded ({_tight})")
+check(_bounded(*_split, ram=8_300)["--cache-ram"] == 0,
+      "with nothing to spare, old conversations are not kept at all")
+_roomy = _bounded(*_split, ram=20_000)
+check(_roomy["--cache-ram"] > _tight["--cache-ram"]
+      and _roomy["--cache-ram"] + 63 * _roomy.get("--ctx-checkpoints", 32)
+      <= 20_000 - 8_200, f"more RAM keeps more, and still inside what is left ({_roomy})")
+check(_bounded(*_split, ram=64_000) == {}, "a machine with room to spare is left alone")
+check(_bounded("-ngl", "99", "--n-cpu-moe", "1", ram=9_400)["--cache-ram"] > _tight["--cache-ram"],
+      "only the experts that stay in RAM are counted")
+check(_bounded("-ngl", "99")["--cache-ram"] > _bounded()["--cache-ram"]
+      > _bounded(devices="  Vulkan0: Intel UHD 630 (11859 MiB, 9000 MiB free)\n")["--cache-ram"],
+      "whole on the card, split by llama.cpp, and a card that borrows this RAM "
+      "each leave a different amount")
+check(_bounded("-ngl", "0") == _bounded(devices="") != _bounded("-ngl", "99"),
+      "a command that puts no layer on the card leaves them all in RAM")
+check(set(_bounded(*_split, state_mb=0)) == {"--cache-ram"},
+      "a model without recurrent state makes no checkpoints to limit")
+check(_bounded(*_split, "--cache-ram", "77", "-ctxcp", "9") == {},
+      "a limit already in the command is not overruled")
+check(_bounded(*_split, help_text="--something-else") == {},
+      "a build without the options is not given them")
+check(_bounded(command=("/opt/serve.sh", "-m", "/m.gguf")) == {},
+      "a script of the user's own is run as written")
+
+
+def _unreadable(_path):
+    raise gguf.GGUFError("not a GGUF")
+
+
+check(_bounded(*_split, whole=_unreadable) == {},
+      "a model that cannot be weighed still starts, as it did before")
+
 # --- the table the choice is actually made on -------------------------------
 
 import setup_llamacpp

@@ -422,9 +422,10 @@ class OllamaMixin:
             log_path = _runtime_ollama_dir() / f"{key}.log"
             try:
                 llama_cpp.ensure_prompt_cache(autostart["cmd"])
+                command = llama_cpp.bounded_memory(autostart["cmd"])
                 with log_path.open("wb") as log:
                     self.autostart_proc = subprocess.Popen(
-                        autostart["cmd"], stdin=subprocess.DEVNULL,
+                        command, stdin=subprocess.DEVNULL,
                         stdout=log, stderr=subprocess.STDOUT,
                         start_new_session=True,
                     )
