@@ -722,6 +722,17 @@ with tempfile.TemporaryDirectory() as config_root:
               f"a context size of {bad!r} is refused by file, profile and value")
     check(loaded_window("16384") == 16384 and loaded_window(None) is None
           and loaded_window(8192) == 8192, "a usable size is kept, as a number")
+    # The same hand, one level up: each of these loaded and broke later on.
+    for bad in ({"profiles": {"mine": None}}, {"profiles": {"mine": "qwen"}},
+                {"permissions": {"global": "rm"}},
+                {"permissions": {"workspaces": {"/x": "rm"}}}):
+        config_file.write_text(json.dumps(bad))
+        try:
+            said = config.load(config_file)
+        except ValueError as error:
+            said = str(error)
+        check(isinstance(said, str) and str(config_file) in said,
+              f"{bad} is refused by the file that holds it: {said}")
 
 
 print()

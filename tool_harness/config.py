@@ -105,13 +105,24 @@ def load(path=None):
     data.setdefault("default_profile", None)
     data.setdefault("profiles", {})
     for name, item in data["profiles"].items():
-        if isinstance(item, dict) and "num_ctx" in item:
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"invalid configuration in {target}: profile {name!r} is "
+                f"{item!r}, which must be an object")
+        if "num_ctx" in item:
             item["num_ctx"] = _window(item["num_ctx"], name, target)
     permissions = data.setdefault("permissions", {})
     if not isinstance(permissions, dict):
         permissions = data["permissions"] = {}
     permissions.setdefault("global", [])
     permissions.setdefault("workspaces", {})
+    # A word where a list belongs was read letter by letter: "rm" granted
+    # nothing and said nothing.
+    if not isinstance(permissions["workspaces"], dict) or not all(
+            isinstance(rules, list) for rules in
+            (permissions["global"], *permissions["workspaces"].values())):
+        raise ValueError(f"invalid configuration in {target}: every entry of "
+                         "permissions must be a list of rules")
     return data
 
 
