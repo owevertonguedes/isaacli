@@ -652,6 +652,20 @@ check(len(still_offered) == 1,
       "a conversation that does hold compactable results is still offered the "
       "choice")
 
+# Asked for the tail, read_file answered with the head and said nothing.
+with tempfile.TemporaryDirectory() as tail_root:
+    original_root = tools.SANDBOX_ROOT
+    tools.SANDBOX_ROOT = Path(tail_root)
+    (Path(tail_root) / "digits.txt").write_text("0123456789")
+    try:
+        tail = tools.read_file("digits.txt", -3)
+        check("SHOWING BYTES 7-10 OF 10" in tail and "\n789\n" in tail,
+              f"a negative offset reads back from the end ({tail!r})")
+        check(tools.read_file("digits.txt", -99) == "0123456789",
+              "one longer than the file is the whole file")
+    finally:
+        tools.SANDBOX_ROOT = original_root
+
 
 print()
 if failures:
