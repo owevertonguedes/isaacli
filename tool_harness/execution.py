@@ -195,10 +195,16 @@ GH_ALLOWED = {
 }
 GH_FORBIDDEN_FLAGS = {"--web", "--show-token"}
 
-# push --force rewrites remote history and destroys other people's work if the
-# remote has moved on. That is why it never runs unasked, not why it is banned:
-# it is the user's repository, and the approval prompt flags it as destructive.
-PUSH_FORBIDDEN_FLAGS = {"--force", "-f", "--force-with-lease", "--force-if-includes"}
+# A push that rewrites or deletes remote history destroys other people's work.
+# That is why it never runs unasked, not why it is banned: it is the user's
+# repository, and the approval prompt flags it as destructive. The flags are the
+# ones that CANNOT do that, because git has too many spellings of the ones that
+# can (`-uf`, `--force-w`, `--force-with-lease=x`, `--mirror`, `-d`) to list.
+PUSH_SAFE_FLAGS = {
+    "-u", "--set-upstream", "-v", "--verbose", "-q", "--quiet", "--progress",
+    "-n", "--dry-run", "--porcelain", "--tags", "--follow-tags", "--atomic",
+    "--all",
+}
 
 # The user's public known_hosts path (server public keys only, nothing secret) --
 # lets ssh validate the host without needing an interactive TTY for the "yes/no"
@@ -1014,12 +1020,13 @@ def review(cmd, authorized=False):
             raise Denied(
                 f"'git {sub}' does not run without asking. Ask the user: they "
                 f"can approve it. Runs unasked: {', '.join(sorted(GIT_ALLOWED))}")
-        if (sub == "push" and not authorized
-                and (set(parts[1:]) & PUSH_FORBIDDEN_FLAGS)):
+        if sub == "push" and not authorized and _push_needs_asking(parts):
             raise Denied(
-                "push with --force rewrites remote history irreversibly, so it "
-                "does not run on its own. Ask the user: they can approve it. "
-                "A normal push (without --force) is allowed.")
+                "only a plain push runs without asking. This one can rewrite or "
+                "delete remote history, go to an address that is not a "
+                "configured remote, or uses a flag that was not reviewed. Ask "
+                "the user: they can approve it. A normal push (git push origin "
+                "BRANCH) is allowed.")
 
     if program == "gh" and not authorized:
         route = tuple(p for p in parts[1:] if not p.startswith("-"))[:2]
@@ -1036,6 +1043,20 @@ def review(cmd, authorized=False):
                 + ", ".join(sorted(forbidden_flags)))
 
     return parts
+
+
+def _push_needs_asking(parts):
+    """Whether a push is anything but a plain one to a configured remote.
+
+    A refspec forces with a leading `+` and deletes with a leading `:`, no flag
+    involved. A remote written as a URL or a path sends the repository somewhere
+    the user never configured.
+    """
+    if any(p.startswith("-") and p not in PUSH_SAFE_FLAGS for p in parts[1:]):
+        return True
+    remote, *refspecs = [p for p in parts[1:] if not p.startswith("-")][1:] or [""]
+    return (":" in remote or "/" in remote
+            or any(ref.startswith(("+", ":")) for ref in refspecs))
 
 
 def _needs_network(parts, authorized=False):
