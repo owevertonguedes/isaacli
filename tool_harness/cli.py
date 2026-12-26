@@ -593,8 +593,14 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             data = config.load(self.config_file)
         except ValueError:
             data = config.empty_config()
-        saved = rule and rule in config.permission_rules(data, self.workspace)
-        automatic = self.permission_mode == "safe" and _safe_read_command(cmd)
+        # A saved rule names a program, and so does the list of reads. Neither
+        # speaks for what THIS line adds to it: `find -delete`, a forced push,
+        # a second command after `&&`. Those are asked about every time.
+        own_reason = execution.line_needs_approval(cmd)
+        plain = not own_reason
+        saved = plain and rule in config.permission_rules(data, self.workspace)
+        automatic = (plain and self.permission_mode == "safe"
+                     and _safe_read_command(cmd))
         if saved or automatic:
             return execution.run_command(cmd, authorized=saved)
 
@@ -643,7 +649,9 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
                     "there is no terminal to ask on, so nobody was asked. It "
                     "was not run and no user refused it. Approval for it has to "
                     "exist before the run: a saved permission rule, or a "
-                    "session started from a terminal.\n(exit code: 126)")
+                    "session started from a terminal."
+                    + (f" No saved rule covers this line: {own_reason}"
+                       if own_reason else "") + "\n(exit code: 126)")
             self._log("permission", cmd=cmd, rule=rule, decision="denied")
             return (f"$ {cmd}\nDENIED BY USER: the command was not authorized.\n"
                     "(exit code: 126)")

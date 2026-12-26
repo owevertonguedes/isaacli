@@ -72,4 +72,5 @@ def _destructive_command(cmd):
     if parts[0] == "git":
         sub = next((p for p in parts[1:] if not p.startswith("-")), None)
         return sub in DESTRUCTIVE_GIT
-    return any(flag in parts for flag in ("--force", "-f", "--hard", "--delete"))
+    return any(flag in parts for flag in (
+        "--force", "-f", "--hard", "--delete", "-delete", "-exec", "-execdir"))

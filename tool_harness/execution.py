@@ -215,6 +215,10 @@ class Denied(Exception):
     """Command blocked before running. The message goes raw to the model and the screen."""
 
 
+class LineDenied(Denied):
+    """Refused for what this line does, whatever program it starts with."""
+
+
 def _git_global_config(key):
     try:
         r = subprocess.run(
@@ -973,7 +977,7 @@ def review(cmd, authorized=False):
     # something other than what was asked, so unapproved they are refused.
     shell_syntax = [p for p in parts if p in OPERATORS or "`" in p]
     if shell_syntax and not authorized:
-        raise Denied(
+        raise LineDenied(
             f"'{shell_syntax[0]}' does not run without asking: commands run "
             f"without a shell, so there is no pipe, redirection or chaining. "
             f"Send one command per call, or ask the user, who can approve this "
@@ -1005,7 +1009,7 @@ def review(cmd, authorized=False):
         for flag in ("-exec", "-execdir", "-delete", "-ok", "-okdir",
                      "-fprintf", "-fls", "-fprint"):
             if flag in parts:
-                raise Denied(
+                raise LineDenied(
                     f"'find {flag}' does not run without asking, because it "
                     f"acts instead of searching. Ask the user: they can approve "
                     f"it, or run a plain find and act with another command.")
@@ -1019,7 +1023,7 @@ def review(cmd, authorized=False):
                 f"'git {sub}' does not run without asking. Ask the user: they "
                 f"can approve it. Runs unasked: {', '.join(sorted(GIT_ALLOWED))}")
         if sub == "push" and not authorized and _push_needs_asking(parts):
-            raise Denied(
+            raise LineDenied(
                 "only a plain push runs without asking. This one can rewrite or "
                 "delete remote history, go to an address that is not a "
                 "configured remote, or uses a flag that was not reviewed. Ask "
@@ -1041,6 +1045,17 @@ def review(cmd, authorized=False):
                 + ", ".join(sorted(forbidden_flags)))
 
     return parts
+
+
+def line_needs_approval(cmd):
+    """Why a saved rule for the program is not enough for this line, or ""."""
+    try:
+        review(cmd)
+    except LineDenied as error:
+        return str(error)
+    except Denied:
+        pass
+    return ""
 
 
 def _push_needs_asking(parts):

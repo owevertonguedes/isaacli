@@ -1224,6 +1224,29 @@ try:
     cli._approve_and_run("rm other.txt")
     check(exec_calls[-1] == ("rm other.txt", True),
           "a persisted rule authorizes an equivalent later call")
+    # A rule or a read names a program. It does not speak for what one line
+    # adds to it, so each of these asks, with every one of the rules saved.
+    for saved_rule in ("find", "ls", "git push"):
+        config.add_permission(permission_data, saved_rule)
+    config.save(permission_data, cli.config_file)
+    asked_about = []
+    builtins.input = lambda _prompt="": (asked_about.append(1), "n")[1]
+    for line in ("find . -name x -delete", "ls > notes.txt", "ls && rm -rf src",
+                 "rm a.txt; rm b.txt", "git push origin +main",
+                 "git push origin :main"):
+        asked_about.clear()
+        ran = len(exec_calls)
+        cli._approve_and_run(line)
+        check(asked_about and len(exec_calls) == ran,
+              f"a saved rule does not cover what this line adds: {line!r}")
+    for line in ("find . -name x", "git push origin main"):
+        asked_about.clear()
+        cli._approve_and_run(line)
+        check(not asked_about and exec_calls[-1] == (line, True),
+              f"and the plain command still runs on its rule: {line!r}")
+    builtins.input = lambda _prompt="": (_ for _ in ()).throw(EOFError())
+    check("Send one command per call" in cli._approve_and_run("ls | head"),
+          "with nobody to ask, the model still learns how to split the line")
     cli.permission_mode = "authorized_only"
     builtins.input = lambda _prompt="": "n"
     denied = cli._approve_and_run("git status")
