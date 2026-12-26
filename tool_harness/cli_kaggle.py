@@ -1275,6 +1275,11 @@ def _needs_every_gpu(model):
     kv_bytes = model.get("kv_bytes")
     if not model.get("model_bytes") or kv_bytes is None:
         return True
+    # That figure was taken at MODEL_CONTEXT, to build the list. The kernel
+    # starts with the context the user chose from it, which can be 8x larger.
+    geometry = [model.get(key) for key in ("n_layers", "n_kv_heads", "head_dim")]
+    if None not in geometry:
+        kv_bytes = hardware.kv_cache_bytes(*geometry, _kernel_context(model))
     count = accelerator["gpu_count"]
     return not hardware.fits(
         model["model_bytes"], kv_bytes, accelerator["vram_mb"] // count,

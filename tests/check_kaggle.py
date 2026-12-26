@@ -4809,6 +4809,12 @@ check(cli_kaggle._needs_every_gpu(_looped)
       f"a looped model's 24 weighted blocks split 12/12 over two cards, "
       f"cache-only slots on the last: split {_split!r}, blocks on card 0 "
       f"{_cards[:24].count(0)}")
+# 10 GiB of weights fit one T4 with the cache of the 16K the list is built at,
+# and do not with the cache of the 128K the user may pick on the next screen.
+_grown = dict(_looped, model_bytes=10 * 1024 ** 3, n_layers=24)
+check(not cli_kaggle._needs_every_gpu(dict(_grown, context=16384))
+      and cli_kaggle._needs_every_gpu(dict(_grown, context=131072)),
+      "the cards are decided with the context chosen, not the one of the list")
 _even = _llama_cards("", 48 + 1, 2)
 check(_even[:24].count(0) == 24,
       f"without the split llama.cpp's rule puts every block on card 0, which is "
