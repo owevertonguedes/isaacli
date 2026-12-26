@@ -119,6 +119,25 @@ assert msg["_usage"]["eval_duration"] == 562_500_000, (
     "the rate uses llama.cpp's own generation time, without the prompt")
 assert agent._usage_openai({"usage": {"completion_tokens": 2}})["eval_duration"] == 0, (
     "a server that reports no timing leaves the rate marked as approximate")
+
+# A server that fails halfway says why inside the stream, already under HTTP 200.
+# Skipped, a card out of memory was shown as a model with nothing to say.
+OUT_OF_MEMORY = "decode() failed: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"
+for label, ask, body in (
+        ("OpenAI-compatible", lambda: agent.call_stream_api(
+            "m", [{"role": "user", "content": "hi"}], base_url="http://127.0.0.1:9/v1"),
+         b'data: {"choices":[{"delta":{"content":"He"}}]}\n\n'
+         b'data: {"error":{"code":500,"message":"' + OUT_OF_MEMORY.encode() + b'"}}\n\n'),
+        ("Ollama", lambda: agent.call_stream("m", [{"role": "user", "content": "hi"}]),
+         b'{"message":{"content":"He"}}\n{"error":"' + OUT_OF_MEMORY.encode() + b'"}\n')):
+    try:
+        agent.urllib.request.urlopen = lambda req, timeout=0, body=body: Response(body)
+        said = f"no error, {ask()!r}"
+    except RuntimeError as error:
+        said = str(error)
+    finally:
+        agent.urllib.request.urlopen = original
+    assert OUT_OF_MEMORY in said and "no error" not in said, f"{label}: {said}"
 print("AGENT API OK: OpenAI-compatible endpoint, streaming and tools are configurable")
 
 # A reasoning model can spend the whole window thinking: llama-server streams

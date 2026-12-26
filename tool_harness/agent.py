@@ -638,6 +638,18 @@ def call_api(model, messages, use_tools=True, temperature=0.0,
     return msg
 
 
+def _raise_stream_error(data):
+    """An answer that fails halfway says so inside the stream, under HTTP 200.
+
+    Skipped, a card that ran out of memory reached the screen as a model that
+    "ended with no visible answer", which blames the wrong one.
+    """
+    error = data.get("error") if isinstance(data, dict) else None
+    if error:
+        said = error.get("message") if isinstance(error, dict) else None
+        raise RuntimeError(f"API: {said or error}")
+
+
 def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                     on_token=None, tools_schema=None, thinking=None,
                     api_key=None, base_url=None, on_progress=None, seed=None,
@@ -689,6 +701,7 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                 data = json.loads(text)
             except json.JSONDecodeError:
                 continue
+            _raise_stream_error(data)
             if data.get("usage"):
                 usage = _usage_openai(data)
             choices = data.get("choices") or []
@@ -802,6 +815,7 @@ def call_stream(model, messages, use_tools=True, temperature=0.0, on_token=None,
                 delta = data.get("message", {})
             except json.JSONDecodeError:
                 continue
+            _raise_stream_error(data)
             if data.get("done"):
                 usage = _usage(data)
                 finish_reason = data.get("done_reason")
