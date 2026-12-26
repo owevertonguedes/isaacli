@@ -799,6 +799,19 @@ def _weight_stem(file_name):
     return file_name[:match.start()].strip("-_.").casefold()
 
 
+def _weight_shelf(file_name):
+    """The folder a weight file lives in and the model name it carries.
+
+    `_weight_stem` refuses subfolders so that a drafter never passes for the
+    model. A file somebody chose inside one still has siblings there, and
+    without the folder their precisions disappeared from the screen unsaid.
+    """
+    if file_name.startswith(MAINLINE_DIR):
+        return "", _weight_stem(file_name)
+    folder, _, base = file_name.rpartition("/")
+    return folder, _weight_stem(base)
+
+
 def quantization_variants(model, urlopen_fn=urllib.request.urlopen,
                           timeout=DEFAULT_TIMEOUT, limit=24):
     """The same weights at the other precisions the repository publishes.
@@ -814,11 +827,11 @@ def quantization_variants(model, urlopen_fn=urllib.request.urlopen,
     Split files are left out: their `Content-Length` is one part of a model, and
     presenting a part as the whole would misstate both fit and speed.
     """
-    stem = _weight_stem(model["file"])
+    shelf = _weight_shelf(model["file"])
     others = [
         name for name in model.get("files") or []
         if name != model["file"] and not SPLIT_GGUF.search(name)
-        and _weight_stem(name) == stem and stem is not None
+        and shelf[1] is not None and _weight_shelf(name) == shelf
     ][:limit]
     if not others:
         return []

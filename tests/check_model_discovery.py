@@ -993,6 +993,14 @@ shelf_variants = model_discovery.quantization_variants(
 offered = sorted(item["file"] for item in shelf_variants)
 check(offered == ["Model-Q6_K.gguf", "Model-Q6_K_L.gguf", "Model-Q8_0.gguf"],
       "only real precisions of this model are offered, not projectors or calibration")
+nested = model_discovery.quantization_variants(
+    {"repo": "org/Model-GGUF", "file": "small/Model-Q4_K_M.gguf", "files": [
+        "Model-Q8_0.gguf", "small/Model-Q4_K_M.gguf", "small/Model-Q6_K.gguf",
+        "small/mmproj-BF16.gguf", "other/Model-Q6_K.gguf"]},
+    urlopen_fn=lambda request, timeout=None: FakeResponse(length=GB))
+check([item["file"] for item in nested] == ["small/Model-Q6_K.gguf"],
+      f"a file chosen inside a folder is offered that folder's precisions, "
+      f"and only those ({[item['file'] for item in nested]})")
 check(model_discovery.quantization_label("Model-Q6_K.gguf") == "Q6_K"
       and model_discovery.quantization_label("Model-Q6_K_L.gguf") == "Q6_K_L"
       and model_discovery.quantization_label("m-UD-Q4_K_M.gguf") == "UD-Q4_K_M",
