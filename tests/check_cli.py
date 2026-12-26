@@ -1233,12 +1233,17 @@ try:
     builtins.input = lambda _prompt="": (asked_about.append(1), "n")[1]
     for line in ("find . -name x -delete", "ls > notes.txt", "ls && rm -rf src",
                  "rm a.txt; rm b.txt", "git push origin +main",
-                 "git push origin :main"):
+                 "git push origin :main", "git -C push reset --hard",
+                 "git -C diff clean -fdx", "git --git-dir diff clean -f",
+                 "git -c core.pager=x status"):
         asked_about.clear()
         ran = len(exec_calls)
         cli._approve_and_run(line)
         check(asked_about and len(exec_calls) == ran,
               f"a saved rule does not cover what this line adds: {line!r}")
+    cli._approve_and_run("git -C repo status")
+    check(exec_calls[-1] == ("git -C repo status", False),
+          "a read in another folder is still a read, and runs without asking")
     for line in ("find . -name x", "git push origin main"):
         asked_about.clear()
         cli._approve_and_run(line)

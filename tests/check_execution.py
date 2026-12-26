@@ -225,6 +225,17 @@ for attempt in ["git push --force", "git push -f", "git push --force-with-lease"
     check(denied(execution.run_command(attempt)),
           f"does not run unasked: {attempt!r}")
 
+# A folder can have the name of a subcommand. By effect: the file survives.
+(root / "diff").mkdir()
+(root / "diff" / "mine.txt").write_text("not committed")
+subprocess.run(["git", "init", "-q", "diff"], cwd=root, check=True)
+check(denied(execution.run_command("git -C diff clean -fdx"))
+      and (root / "diff" / "mine.txt").exists(),
+      "a folder named like a subcommand does not get another one through")
+check("mine.txt" in execution.run_command("git -C diff status"),
+      "and a status in that folder runs unasked")
+check(execution.review("git -c core.pager=cat status", authorized=True)[-1] == "status",
+      "an approved option before the subcommand is left alone")
 for attempt in ["git push", "git push origin", "git push -u origin main",
                 "git push origin main --tags", "git push origin HEAD:refs/heads/x"]:
     check(execution.review(attempt), f"a plain push still runs unasked: {attempt!r}")

@@ -1015,9 +1015,12 @@ def review(cmd, authorized=False):
                     f"it, or run a plain find and act with another command.")
 
     if program == "git":
-        sub = next((p for p in parts[1:] if not p.startswith("-")), None)
-        if sub is None:
-            raise Denied("name the git subcommand (e.g. git status)")
+        sub = git_subcommand(parts)
+        if sub is None and not authorized:
+            raise LineDenied(
+                "name the git subcommand first (e.g. git status). Before it "
+                "only -C DIR and --no-pager run without asking; for any other "
+                "option ask the user, who can approve this line as it is.")
         if sub not in GIT_ALLOWED and not authorized:
             raise Denied(
                 f"'git {sub}' does not run without asking. Ask the user: they "
@@ -1045,6 +1048,23 @@ def review(cmd, authorized=False):
                 + ", ".join(sorted(forbidden_flags)))
 
     return parts
+
+
+def git_subcommand(parts):
+    """What a git line runs, or None when an option before it hides that.
+
+    The first word without a dash is not it: in `git -C diff clean -fdx` that
+    word is a folder, and the line was taken for a `git diff`.
+    """
+    rest = parts[1:]
+    while rest and rest[0].startswith("-"):
+        if rest[0] == "-C":
+            rest = rest[2:]
+        elif rest[0] == "--no-pager":
+            rest = rest[1:]
+        else:
+            return None
+    return rest[0] if rest else None
 
 
 def line_needs_approval(cmd):
