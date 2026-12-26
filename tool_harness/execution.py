@@ -200,11 +200,9 @@ GH_FORBIDDEN_FLAGS = {"--web", "--show-token"}
 # repository, and the approval prompt flags it as destructive. The flags are the
 # ones that CANNOT do that, because git has too many spellings of the ones that
 # can (`-uf`, `--force-w`, `--force-with-lease=x`, `--mirror`, `-d`) to list.
-PUSH_SAFE_FLAGS = {
-    "-u", "--set-upstream", "-v", "--verbose", "-q", "--quiet", "--progress",
-    "-n", "--dry-run", "--porcelain", "--tags", "--follow-tags", "--atomic",
-    "--all",
-}
+PUSH_SAFE_FLAGS = set(
+    "-u --set-upstream -v --verbose -q --quiet --progress -n --dry-run "
+    "--porcelain --tags --follow-tags --atomic --all".split())
 
 # The user's public known_hosts path (server public keys only, nothing secret) --
 # lets ssh validate the host without needing an interactive TTY for the "yes/no"
