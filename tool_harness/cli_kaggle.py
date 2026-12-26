@@ -2148,18 +2148,17 @@ def _follow_for_url(executable, slug, timeout, popen_fn, env, run_fn, sink,
                     name = stamped.group(1) if stamped else "unreadable"
                     if stamped:
                         timing.setdefault(name, float(stamped.group(2)))
-                    # One site per phase, because `debug.note` reports once
-                    # per site, as with the VRAM readings above.
+                    # One site per phase, because `debug.note` has a ceiling
+                    # per site, as with the VRAM readings below.
                     debug.note(f"cli_kaggle.kernel_phase[{name}]",
                                stage[len(PHASE_PREFIX):].strip())
                 elif stage.startswith(VRAM_PREFIX) and stage not in announced:
                     announced.add(stage)
                     measurement = stage[len(VRAM_PREFIX):].strip()
                     # One site per moment measured, deliberately. `debug.note`
-                    # reports once per site, so naming them all after this
-                    # function would print the reading taken before the load
-                    # and drop the one taken after it, which is the only one
-                    # that says what the runtime costs.
+                    # has a ceiling per site, and the reading that says what
+                    # the runtime costs is the last one, so it must not share
+                    # a ceiling with whatever this function reports before it.
                     moment = measurement.split(":", 1)[0].strip()
                     debug.note(f"cli_kaggle.kernel_vram[{moment}]", measurement)
         finally:

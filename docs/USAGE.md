@@ -203,7 +203,7 @@ model, is one line naming the cause; a traceback is kept for the exceptions
 nobody predicted, such as an error body that turned out to be unreadable. It changes nothing about what runs or what is
 returned; it only stops those causes from being invisible. `ISAACLI_DEBUG=1`
 does the same for the paths that run before arguments are parsed. Each site
-reports once per run.
+reports the same cause once per run, and stops after ten different ones, saying so.
 
 ### Advanced: build-model.sh
 

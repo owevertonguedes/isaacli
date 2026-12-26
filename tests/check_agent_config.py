@@ -1155,17 +1155,31 @@ loud = io.StringIO()
 debug.enable(True)
 try:
     with contextlib.redirect_stderr(loud):
-        debug.note("test.site", "first")
-        debug.note("test.site", "second from the same site")
+        for _ in range(3):
+            debug.note("test.site", "connection reset")
+        debug.note("test.site", "HTTP 401")
         debug.note("other.site", "from another site")
+        for attempt in range(40):
+            debug.note("loop.site", f"attempt {attempt}")
+        for error in (OSError("reset"), OSError("reset"), ValueError("bad key")):
+            try:
+                raise error
+            except (OSError, ValueError):
+                debug.swallowed("except.site")
 finally:
     debug.enable(False)
 printed = loud.getvalue()
-assert printed.count("test.site") == 1, (
-    "a site reports once per run, so a note inside a loop cannot bury the terminal")
-assert "second from the same site" not in printed
+assert printed.count("connection reset") == 1, (
+    "the same cause reports once, so a note inside a loop cannot bury the terminal")
+assert "HTTP 401" in printed, "a later, different cause at the same site is news"
+assert printed.count("loop.site") == debug.MAX_CAUSES_PER_SITE + 1, (
+    "text that changes on every turn is still a loop, and it has a ceiling")
+assert "further ones from here are hidden" in printed, "the ceiling is announced"
+assert printed.count("absorbed at except.site") == 2, (
+    "an absorbed exception follows the same rule: one per cause")
+assert "ValueError: bad key" in printed
 assert "other.site" in printed, "a different site still reports"
-print("DEBUG NOTE OK: silent by default, once per site when enabled")
+print("DEBUG NOTE OK: silent by default, once per cause when enabled")
 
 # A server that is not listening yet is the expected answer to a probe, and it
 # is reported as the line that names it. It used to arrive as a full traceback,

@@ -819,9 +819,9 @@ def _toolchain_mounts(root):
                 path_dirs.append(str(directory))
             continue
         if refusal is not None:
-            # Aggregated into a single note below: `debug.note` reports once per
-            # site, so one call per refusal would show the first and hide the
-            # rest, which is the silence this project refuses.
+            # Aggregated into a single note below: `debug.note` has a ceiling of
+            # causes per site, so one call per refusal could hide the last ones,
+            # which is the silence this project refuses.
             refused.append(f"{directory} ({refusal}; from {origin})")
             continue
         # A directory earns its mount by holding executables. This is the guard
