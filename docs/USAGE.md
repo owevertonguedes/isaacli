@@ -316,8 +316,10 @@ prompt widens it, with or without a shell.
 Same for the resources a command may consume: every command runs under a
 memory, process-count and CPU ceiling (`systemd-run --user --scope`), and
 approval does not raise it either. A runaway command dies of its own weight
-instead of eating the machine; if `systemd-run` is not installed, the output
-says so with a `NOTE:` rather than pretending the ceiling is there.
+instead of eating the machine; if `systemd-run` is not installed, or
+there is no user session for it (cron, a container), only memory is guarded, per
+process and by ending the command when the machine runs short, and the output
+says so with a `NOTE:`.
 
 Same for the syscalls a command may make: every command runs under a seccomp
 filter that denies mounts, `unshare`/`setns`, module loading, `kexec`, the

@@ -1111,6 +1111,47 @@ try:
           "a command that ran without the cgroup ceilings says so, and names what restores them")
 finally:
     execution._cgroup_prefix = original_cgroup_prefix
+
+# Installed and unable to answer is what cron and containers look like. The
+# session is really taken away here, so nothing about the refusal is assumed.
+no_session = {name: os.environ.pop(name, None)
+              for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+execution._user_scope_works.cache_clear()
+real_memory = execution._memory_kib
+previous = execution.CGROUP_MEMORY_MAX, execution.TIMEOUT_SECONDS
+execution.TIMEOUT_SECONDS = 20
+try:
+    out = execution.run_command("ls")
+    check("(exit code: 0)" in out and "NOTE: systemd-run" in out,
+          f"without a user session a command still runs, and says what is missing: {out!r}")
+    execution.CGROUP_MEMORY_MAX = "64M"
+    out = execution.run_command('python3 -c "bytearray(400*1024*1024)"', authorized=True)
+    check("MemoryError" in out and "(exit code: 0)" not in out,
+          f"without the cgroup one process still cannot pass the ceiling: {out!r}")
+    execution.CGROUP_MEMORY_MAX = previous[0]
+
+    # Eight processes of 100 MiB, each far below its own limit, on a machine
+    # that pretends to have started with 600 MiB free.
+    total, start = real_memory()
+    execution._memory_kib = lambda: (total, 600 * 1024 - (start - real_memory()[1]))
+    out = execution.run_command(
+        """python3 -c "
+import os, time
+for _ in range(7):
+    if os.fork() == 0:
+        break
+held = b'x' * (100 * 1024 * 1024)
+time.sleep(41.5)
+" """, authorized=True)
+    check("TIMED OUT" not in out and "running out of free memory" in out,
+          f"a command that eats the machine's memory with many processes is ended: {out!r}")
+    left = subprocess.run(["pgrep", "-f", "time.sleep\\(41.5\\)"], capture_output=True, text=True)
+    check(left.returncode == 1, f"and none of its processes stays behind: {left.stdout!r}")
+finally:
+    execution._memory_kib = real_memory
+    execution.CGROUP_MEMORY_MAX, execution.TIMEOUT_SECONDS = previous
+    os.environ.update({name: value for name, value in no_session.items() if value is not None})
+    execution._user_scope_works.cache_clear()
 try:
     execution._seccomp_fd = lambda: None
     without_seccomp = execution.run_command("ls")

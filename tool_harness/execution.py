@@ -32,11 +32,13 @@ is not a limit while swap exists, a hog survived 90s under it and swap absorbed
 it; `MemorySwapMax=0` is what made it OOM-kill), `TasksMax` against a fork bomb,
 and `CPUQuota`. This does not step aside on `authorized=True` either, for the
 same reason bwrap does not: it is the kernel's accounting, not a policy of ours.
-When `systemd-run` is missing, the command still runs -- there is no host
-fallback to refuse to here, unlike bwrap, because the command is still confined
-by layers 1-3 -- but the output carries a `NOTE:` saying the ceiling was not
-applied. A silent absence is worse than no limit, because we stop looking for
-it. See `_cgroup_prefix` for the ceilings and the comment above it for where
+When `systemd-run` is missing, or has no user session to talk to (cron, a
+container), the command still runs -- there is no host fallback to refuse to
+here, unlike bwrap, because the command is still confined by layers 1-3 -- with
+two weaker guards on memory in place of the ceiling: a limit per process, and a
+watch that kills the command when the machine itself runs short. The output
+carries a `NOTE:` saying so. A silent absence is worse than no limit, because we
+stop looking for it. See `_cgroup_prefix` for the ceilings and the comment above it for where
 the numbers come from.
 
 A SECCOMP FILTER goes in through `--add-seccomp-fd`, denying the syscall
@@ -136,6 +138,7 @@ not respect the jail. That is why the tests in `check_execution.py` try to
 actually ESCAPE (write outside, open the network, delete the home) instead of
 merely confirming that the refusal message showed up.
 """
+import functools
 import os
 import platform
 import re
@@ -144,6 +147,7 @@ import shutil
 import signal
 import site
 import subprocess
+import time
 from pathlib import Path
 
 # Not named `seccomp`: that is the module name the system `python3-seccomp`
@@ -168,6 +172,9 @@ CGROUP_MEMORY_MAX = "4G"
 CGROUP_MEMORY_SWAP_MAX = "0"
 CGROUP_TASKS_MAX = "256"
 CGROUP_CPU_QUOTA = "800%"
+
+# Without the cgroup, free memory is read this often while a command runs.
+MEMORY_WATCH_SECONDS = 0.2
 
 # What a shell would act on, looked for outside quotes: an operator, a second
 # line, a substitution, a variable, or a variable set for one command.
@@ -1162,16 +1169,85 @@ def _needs_network(parts, authorized=False):
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _user_scope_works(systemd_run):
+    """Whether `systemd-run` can really open a scope, asked once per session.
+
+    Installed is not enough: under cron or in a container there is no user
+    session to ask, and every command died on that instead of running.
+    """
+    try:
+        probe = subprocess.run(
+            [systemd_run, "--user", "--scope", "--quiet", "--", "true"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors="replace", timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        debug.note("execution._user_scope_works", str(error))
+        return False
+    if probe.returncode != 0:
+        debug.note("execution._user_scope_works", probe.stderr.strip())
+    return probe.returncode == 0
+
+
+def _process_limit_prefix():
+    """What holds memory when there is no cgroup: a ceiling on each process, and
+    the kernel told to end this command before anything else of the user's.
+
+    RLIMIT_DATA and not RLIMIT_AS: node and Go reserve far more address space
+    than they use, and would not even start under a limit on that.
+    """
+    number, unit = CGROUP_MEMORY_MAX[:-1], CGROUP_MEMORY_MAX[-1]
+    kib = int(number) * {"M": 1024, "G": 1024 ** 2}[unit]
+    return ["sh", "-c",
+            f'ulimit -d {kib}; echo 1000 > /proc/self/oom_score_adj; exec "$@"',
+            "sh"]
+
+
+def _memory_kib():
+    """(MemTotal, MemAvailable) of this machine, in KiB."""
+    fields = dict(line.split(":", 1) for line in
+                  Path("/proc/meminfo").read_text(encoding="ascii").splitlines())
+    return tuple(int(fields[name].split()[0]) for name in ("MemTotal", "MemAvailable"))
+
+
+def _wait_watching_memory(proc):
+    """`communicate`, ending the command if the whole machine runs short.
+
+    A limit per process says nothing about a command that starts twenty of
+    them, nor about files written to the /tmp in memory. What freezes a machine
+    is its free memory reaching zero, so that is what is read. The floor is a
+    tenth of the memory, or half of what was free if there was less to begin with.
+
+    Returns (stdout, stderr, whether the command was ended for this).
+    """
+    total, available = _memory_kib()
+    floor = min(total // 10, available // 2)
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    ended = False
+    while True:
+        try:
+            return (*proc.communicate(timeout=MEMORY_WATCH_SECONDS), ended)
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+        if not ended and _memory_kib()[1] < floor:
+            ended = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass   # it finished between the reading and the signal
+
+
 def _cgroup_prefix():
     """`systemd-run --user --scope` prefix that puts memory/pid/cpu ceilings on
-    the whole bwrap tree, or None when `systemd-run` is not on this machine.
+    the whole bwrap tree, or None when this machine cannot apply them.
 
     A limit that is silently absent is worse than no limit, because we stop
     looking: the caller is expected to say so when this returns None, not to
     pretend the ceiling is there.
     """
     systemd_run = shutil.which("systemd-run")
-    if not systemd_run:
+    if not systemd_run or not _user_scope_works(systemd_run):
         return None
     return [
         systemd_run, "--user", "--scope", "--quiet",
@@ -1325,6 +1401,28 @@ NOT_FOUND_PATTERNS = (
 )
 
 
+# `git push` or `gh` as a program of its own inside a longer line: at the start,
+# or after an operator, a newline or an opening bracket.
+CREDENTIAL_IN_LINE = re.compile(r"(?:^|[;&|(`\n])\s*(git\s+push|gh)(?=\s|$)")
+
+
+def _credential_note(argv):
+    """Why a push inside a shell line had no key to authenticate with.
+
+    The line gets none on purpose: every other program on it would be able to
+    use the same key. Without the reason, the failure reads as a broken key.
+    """
+    if argv[:2] != ["sh", "-c"] or len(argv) != 3:
+        return []
+    found = CREDENTIAL_IN_LINE.search(QUOTED.sub("x", argv[2]))
+    if not found:
+        return []
+    return [f"NOTE: '{found[1]}' had no access to the user's credentials here, "
+            f"because on a line with other programs every one of them would have "
+            f"it too. If it failed to authenticate, send that command alone, in "
+            f"a call of its own."]
+
+
 def _missing_programs(err: str):
     """Names the sandbox could not start, in the order they were reported.
 
@@ -1401,28 +1499,6 @@ def run_command(cmd: str, authorized=False) -> str:
     """
     import tools  # late: SANDBOX_ROOT changes when the user switches folders
 
-# `git push` or `gh` as a program of its own inside a longer line: at the start,
-# or after an operator, a newline or an opening bracket.
-CREDENTIAL_IN_LINE = re.compile(r"(?:^|[;&|(`\n])\s*(git\s+push|gh)(?=\s|$)")
-
-
-def _credential_note(argv):
-    """Why a push inside a shell line had no key to authenticate with.
-
-    The line gets none on purpose: every other program on it would be able to
-    use the same key. Without the reason, the failure reads as a broken key.
-    """
-    if argv[:2] != ["sh", "-c"] or len(argv) != 3:
-        return []
-    found = CREDENTIAL_IN_LINE.search(QUOTED.sub("x", argv[2]))
-    if not found:
-        return []
-    return [f"NOTE: '{found[1]}' had no access to the user's credentials here, "
-            f"because on a line with other programs every one of them would have "
-            f"it too. If it failed to authenticate, send that command alone, in "
-            f"a call of its own."]
-
-
     if shutil.which("bwrap") is None:
         return ("DENIED: bwrap is not installed, and without it there is no "
                 "containment. I will not run a command directly on the host.\n"
@@ -1443,6 +1519,7 @@ def _credential_note(argv):
     filter_fd = _seccomp_fd()
 
     proc = None
+    ended_for_memory = False
     try:
         # Inside the try, so the finally below closes the descriptor even if
         # building the line raises: otherwise a session leaks one FD per
@@ -1450,8 +1527,7 @@ def _credential_note(argv):
         line = build_bwrap(argv, root,
                            network=_needs_network(argv, authorized=authorized),
                            seccomp_fd=filter_fd)
-        if cgroup_prefix:
-            line = cgroup_prefix + line
+        line = (cgroup_prefix or _process_limit_prefix()) + line
         proc = subprocess.Popen(
             line,
             # Nobody is typing for the command: with ours, a bare `cat` waited for
@@ -1465,7 +1541,10 @@ def _credential_note(argv):
             # this machine; without this it would be closed before bwrap.
             pass_fds=() if filter_fd is None else (filter_fd,),
         )
-        out, err = proc.communicate(timeout=TIMEOUT_SECONDS)
+        if cgroup_prefix:
+            out, err = proc.communicate(timeout=TIMEOUT_SECONDS)
+        else:
+            out, err, ended_for_memory = _wait_watching_memory(proc)
         code = proc.returncode
     except subprocess.TimeoutExpired:
         try:
@@ -1502,14 +1581,24 @@ def _credential_note(argv):
     # just ran, not about the machine's configuration.
     if code != 0:
         parts.extend(_missing_program_note(err))
+    parts.extend(_credential_note(argv))
     # A layer that went missing, in the same category as the two below: the jail
     # ran without the user's toolchain within reach. Once per session, because
     # it is about how isaacli was started and not about this command.
     parts.extend(_path_snapshot_note())
-    if cgroup_prefix is None:
+    if ended_for_memory:
         parts.append(
-            "NOTE: systemd-run is not installed, so this command ran without "
-            "memory/pid/cpu ceilings. Install systemd (systemd-run) to restore them.")
+            "NOTE: this machine was running out of free memory, so the command "
+            "was killed before it could freeze it. Running it again as it is will "
+            "end the same way: make it use less memory.")
+    if cgroup_prefix is None:
+        reason = ("could not open a user session (there is none under cron or in "
+                  "a container)" if shutil.which("systemd-run") else "is not installed")
+        parts.append(
+            f"NOTE: systemd-run {reason}, so this command ran without the "
+            f"process and CPU ceilings, and with a weaker one on memory: "
+            f"{CGROUP_MEMORY_MAX} for each process, and an end to the command if "
+            f"the machine runs short.")
     if filter_fd is None:
         parts.append(
             f"NOTE: the seccomp filter is x86_64-only and this machine is "
@@ -1552,4 +1641,3 @@ SCHEMA = {
         },
     },
 }
-    parts.extend(_credential_note(argv))

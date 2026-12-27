@@ -330,9 +330,12 @@ may stop fitting entirely in the GPU.
   the `bwrap` line: `MemoryMax` together with `MemorySwapMax=0` (the first
   alone is not a limit while swap exists), `TasksMax` against fork bombs, and
   `CPUQuota`. This does not step aside on approval, same as `bwrap`: it is the
-  kernel's cgroup controller, not policy. When `systemd-run` is missing the
-  command still runs, unlimited, with a `NOTE:` appended to the output saying
-  so; the docs and the tests must never claim the ceiling exists on a machine
+  kernel's cgroup controller, not policy. When `systemd-run` is missing, or
+  has no user session to talk to (cron, a container), the command still runs
+  under a weaker guard: `RLIMIT_DATA` on each process, `oom_score_adj` at its
+  maximum so the kernel ends it first, and a watch on `MemAvailable` that kills
+  it before the machine runs out. There is no process or CPU ceiling then, and a
+  `NOTE:` appended to the output says so; the docs and the tests must never claim the ceiling exists on a machine
   where it silently does not. The exact values come from measurements on this
   project's own hardware;
 - a seccomp-BPF filter on every command, passed to `bwrap` through
