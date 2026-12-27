@@ -255,14 +255,20 @@ def weight_files(files):
     calibration data carry other names. The most common name is the model, and
     on a tie the name the others are built on: `dspark-inkling-2-mini` names
     the drafter of `inkling-2-mini`, never the other way round.
+
+    A projector is known by name, because counting is not enough: three of them
+    beside a single weight outnumber the model. When only one file is left and
+    it names no precision (`model.gguf`), it is the model.
     """
+    models = [name for name in files if "mmproj" not in name.casefold()]
     stems = {}
-    for name in files:
+    for name in models:
         stem = _weight_stem(name)
         if stem is not None and not SPLIT_GGUF.search(name):
             stems.setdefault(stem, []).append(name)
     if not stems:
-        return []
+        alone = len(models) == 1 and not SPLIT_GGUF.search(models[0])
+        return models if alone else []
     best = max(stems, key=lambda stem: (
         len(stems[stem]), sum(stem in other for other in stems if other != stem)))
     return stems[best]
@@ -281,6 +287,13 @@ def _select_gguf(files, selector=None):
                    if normalized in re.sub(r"[^a-z0-9]", "", name.casefold())]
         if len(matches) == 1:
             return matches[0]
+        # Q6_K is also the start of Q6_K_L: the file at exactly that precision
+        # is the one that was asked for.
+        for pool in (weight_files(files), files):
+            same = [name for name in pool
+                    if quantization_label(name).casefold() == wanted]
+            if len(same) == 1:
+                return same[0]
         # A file in a subfolder is a variant of the one at the top: JetBrains
         # publishes Mellum2.1's Q4_K_M at the root and an MTP-grafted Q4_K_M
         # under mtp/. Asking for the precision means the plain one; a variant
@@ -308,6 +321,8 @@ def _select_gguf(files, selector=None):
     if ranked:
         return min(ranked, key=lambda name: (
             abs(quantization_bits(name) - 4), -quantization_bits(name), len(name)))
+    if len(weight_files(files)) == 1:
+        return weight_files(files)[0]
     raise DiscoveryError(text("model.discovery.error.file_required"))
 
 
@@ -513,14 +528,20 @@ def _is_plain_quantization(repo, upstream):
     """Whether `repo` is just `upstream` requantized, rather than a new model.
 
     A repackaging keeps the model name and adds only a format suffix, so
-    `unsloth/Qwen3.8-27B-GGUF` is the same weights as `Qwen/Qwen3.8-27B`. Any
+    `unsloth/Qwen3.8-27B-GGUF` is the same weights as `Qwen/Qwen3.8-27B`. Two
+    more habits say the same thing: the original owner in front of the name
+    (`bartowski/Qwen_Qwen3.8-27B-GGUF`) and the precision after it (`-Q4_K_M`,
+    or `-i1` for weights made with an importance matrix). Any
     extra word, `Uncensored`, `abliterated`, `MTP` and the rest, describes a
     model that was changed and therefore was never the one that was measured.
     """
     if not upstream:
         return False
     name = re.sub(r"[-_.]?gguf$", "", str(repo).split("/")[-1], flags=re.I)
-    return name.casefold() == str(upstream).split("/")[-1].casefold()
+    name = re.sub(r"[-_.](?:i1|(?:ud[-_.])?(?:i?q\d+(?:_[a-z0-9]+)*|bf16|f16|f32))$", "",
+                  name, flags=re.I).casefold()
+    owner, _, original = str(upstream).casefold().rpartition("/")
+    return name in (original, f"{owner}_{original}")
 
 
 def leaderboard_evidence(urlopen_fn=urllib.request.urlopen, timeout=DEFAULT_TIMEOUT):
@@ -815,7 +836,7 @@ def _weight_shelf(file_name):
 
 
 def quantization_variants(model, urlopen_fn=urllib.request.urlopen,
-                          timeout=DEFAULT_TIMEOUT, limit=24):
+                          timeout=DEFAULT_TIMEOUT):
     """The same weights at the other precisions the repository publishes.
 
     Choosing a model and choosing how much of it to keep are two questions, and
@@ -834,7 +855,7 @@ def quantization_variants(model, urlopen_fn=urllib.request.urlopen,
         name for name in model.get("files") or []
         if name != model["file"] and not SPLIT_GGUF.search(name)
         and shelf[1] is not None and _weight_shelf(name) == shelf
-    ][:limit]
+    ]
     if not others:
         return []
     repo = urllib.parse.quote(model["repo"], safe="/")

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for live model discovery, exact resolution and fit gates."""
+import http.client
 import io
 import json
 import sys
@@ -790,6 +791,13 @@ check(model_discovery._is_plain_quantization("unsloth/Model-X-GGUF", "org/Model-
           "someone/Model-X-abliterated-GGUF", "org/Model-X")
       and not model_discovery._is_plain_quantization("unsloth/Model-X-GGUF", None),
       "only a name that adds nothing but the format counts as the same weights")
+check(all(model_discovery._is_plain_quantization(name, "Org/Model-X") for name in (
+          "bartowski/Org_Model-X-GGUF", "me/Model-X-Q4_K_M-GGUF", "me/Model-X-i1-GGUF",
+          "me/Model-X-F16-GGUF", "me/Model-X-UD-IQ2_XS-GGUF"))
+      and not any(model_discovery._is_plain_quantization(name, "Org/Model-X") for name in (
+          "bartowski/Other_Model-X-GGUF", "me/Model-X-Uncensored-Q4_K_M-GGUF",
+          "me/Model-X-MTP-GGUF", "me/Model-X-V2-GGUF")),
+      "the owner in front and the precision after are packaging; other words are not")
 
 
 # ----------------------------------------------------------------------
@@ -993,6 +1001,50 @@ shelf_variants = model_discovery.quantization_variants(
 offered = sorted(item["file"] for item in shelf_variants)
 check(offered == ["Model-Q6_K.gguf", "Model-Q6_K_L.gguf", "Model-Q8_0.gguf"],
       "only real precisions of this model are offered, not projectors or calibration")
+check(model_discovery.resolve_hf_model(
+          "org/Model-GGUF", "Q6_K", urlopen_fn=shelf_urlopen)["file"] == "Model-Q6_K.gguf",
+      "a precision that is also the start of a longer one names its own file")
+for listed, chosen in (
+        (["mmproj-model-f16.gguf", "vision-7b-Q4_K_M.gguf"], "vision-7b-Q4_K_M.gguf"),
+        (["V-Q4_K_M.gguf", "mmproj-BF16.gguf", "mmproj-F16.gguf", "mmproj-F32.gguf"],
+         "V-Q4_K_M.gguf"),
+        (["mmproj-BF16.gguf", "model.gguf"], "model.gguf")):
+    try:
+        picked = model_discovery._select_gguf(listed)
+    except model_discovery.DiscoveryError as error:
+        picked = str(error)
+    check(picked == chosen, f"a projector is never taken for the model ({picked})")
+for listed in (["mmproj-BF16.gguf", "M-Q4_K_M-00001-of-00002.gguf"], ["mmproj-BF16.gguf"],
+               ["mmproj-BF16.gguf", "imatrix.gguf", "M-BF16-00001-of-00002.gguf"]):
+    try:
+        picked = model_discovery._select_gguf(listed)
+    except model_discovery.DiscoveryError:
+        picked = "refused"
+    check("mmproj" not in picked and "imatrix" not in picked, f"nor when no whole weight is published ({picked})")
+long_shelf = [f"M-Q{bits}_{size}.gguf" for bits in range(1, 9) for size in "ABCDE"]
+check(len(model_discovery.quantization_variants(
+          {"repo": "org/M-GGUF", "file": long_shelf[0], "files": long_shelf},
+          urlopen_fn=lambda request, timeout=None: FakeResponse(length=GB)))
+      == len(long_shelf) - 1, "a long list of precisions is offered whole")
+
+
+class CutShort(FakeResponse):
+    def read(self, *_args):
+        raise http.client.IncompleteRead(b"{", 100)
+
+
+for what, attempt in (
+        ("model page", lambda: model_discovery.resolve_hf_model(
+            "org/Model-GGUF", urlopen_fn=lambda *_a, **_k: CutShort({}))),
+        ("agreement table", lambda: model_discovery.quantization_agreement(
+            "org/Model-GGUF", urlopen_fn=lambda *_a, **_k: CutShort({})))):
+    try:
+        attempt()
+        cut = None
+    except Exception as error:  # noqa: BLE001 - the type is what is being checked
+        cut = error
+    check(cut is None or isinstance(cut, model_discovery.DiscoveryError),
+          f"a {what} cut short is reported and not a traceback ({cut!r})")
 nested = model_discovery.quantization_variants(
     {"repo": "org/Model-GGUF", "file": "small/Model-Q4_K_M.gguf", "files": [
         "Model-Q8_0.gguf", "small/Model-Q4_K_M.gguf", "small/Model-Q6_K.gguf",
