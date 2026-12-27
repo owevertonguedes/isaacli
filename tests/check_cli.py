@@ -2494,6 +2494,15 @@ check(careful.model == "m" and careful.provider.get("provider") == "ollama"
       f"and each of the three says what is wrong with it: {said.getvalue()!r}")
 check(ran_once == [True], "the command that was approved still runs, this once")
 
+linked_home = Path(tempfile.mkdtemp())
+(linked_home / "dotfiles").mkdir()
+config.save({"profiles": {}}, linked_home / "dotfiles" / "real.json")
+(linked_home / "config.json").symlink_to("dotfiles/real.json")
+config.save({"profiles": {"new": {"model": "m"}}}, linked_home / "config.json")
+check((linked_home / "config.json").is_symlink()
+      and "new" in config.load(linked_home / "dotfiles" / "real.json")["profiles"],
+      "saving a config.json that is a link writes the file it points to")
+
 # ---- context management, proven by effect ----------------------------------
 # Turning it off through the screen has to change what the agent does, not just
 # what the file says. The same oversized conversation is run through

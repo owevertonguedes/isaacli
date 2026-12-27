@@ -172,7 +172,9 @@ def add_permission(data, rule, workspace=None):
 
 
 def save(data, path=None):
-    target = Path(path) if path else config_path()
+    # Through a link and not over it: a config kept in a dotfiles repository
+    # stayed there with the old rules while a plain file took its place here.
+    target = (Path(path) if path else config_path()).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     fd, temporary = tempfile.mkstemp(prefix="config-", suffix=".tmp", dir=target.parent)
