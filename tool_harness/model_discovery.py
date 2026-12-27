@@ -893,17 +893,14 @@ def quantization_variants(model, urlopen_fn=urllib.request.urlopen,
 
 
 def default_targets():
-    """Where a model can run: this machine, then each Kaggle accelerator.
+    """Where a model can run: this machine.
 
-    This machine counts its RAM, because both local engines spill what the
-    card cannot hold. A Kaggle kernel does not: it launches with every layer on
-    the card, so only the card is offered there.
+    Its RAM counts, because both local engines spill what the card cannot hold.
     """
-    import cli_kaggle
     import llama_cpp
 
     local = hardware.summarise(hardware.detect().get("gpus"))
-    targets = [{
+    return [{
         "name": machine_label(local) if local["gpu_count"] else text("model.table.no_gpu"),
         "vram_mb": local["vram_mb"],
         "overhead_mb": hardware.overhead_mb(local["gpu_count"]),
@@ -913,20 +910,6 @@ def default_targets():
         "context": DEFAULT_CONTEXT,
         "build": llama_cpp.local_build(),
     }]
-    for shape in cli_kaggle.ACCELERATOR_PREFERENCE:
-        accelerator = cli_kaggle.ACCELERATORS[shape]
-        targets.append({
-            "name": accelerator["column"],
-            "vram_mb": accelerator["vram_mb"],
-            "overhead_mb": accelerator["overhead_mb"],
-            "ram_mb": None,
-            "bandwidth_gbs": accelerator["bandwidth_gbs"],
-            "ram_bandwidth_gbs": None,
-            "context": cli_kaggle.MODEL_CONTEXT,
-            "build": llama_cpp.build_number(cli_kaggle.LLAMA_CPP_BUILD),
-            "machine_shape": shape,
-        })
-    return targets
 
 
 # The rule the user chose on 2026-12-17 for which precision a model gets when
@@ -1155,7 +1138,7 @@ def discover_models(catalog_path, search=None, limit=6,
     A search names a model somebody is looking for, and the question after
     "is it there" is "where does it run". So a search, or any call passing
     `targets`, gives each model `targets`: the precision chosen for each place
-    it could run (`default_targets`, this machine and each Kaggle card) with
+    it could run (`default_targets`, this machine) with
     the reason. It costs a HEAD per precision, which is why the unsearched
     lists the setup screens draw do not pay it.
     """

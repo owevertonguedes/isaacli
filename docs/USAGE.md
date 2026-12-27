@@ -68,7 +68,7 @@ Modal's free plan includes US$30 of compute a month and asks for a payment card.
 
 ## Kaggle GPU
 
-> **Read this before using it.** On 2026-12-09 Kaggle [announced](https://www.kaggle.com/discussions/product-feedback/766456) that LLM endpoints are not an appropriate use of its free compute, and its staff added on 2026-12-15 that doing nothing but hosting an LLM can get an account banned. That is what this command does. The same post says demand has outgrown capacity, so a session can wait in the queue for days. The command still exists, but it is no longer recommended.
+> **Read this before using it.** On 2026-12-09 Kaggle [announced](https://www.kaggle.com/discussions/product-feedback/766456) that LLM endpoints are not an appropriate use of its free compute, and its staff added on 2026-12-15 that doing nothing but hosting an LLM can get an account banned. That is what this command does. The same post says demand has outgrown capacity, so a session can wait in the queue for days. The command still exists and answers when typed, but no menu offers it.
 
 Run `isaacli kaggle` when the model should run on Kaggle. The command:
 

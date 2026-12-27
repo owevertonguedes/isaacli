@@ -242,9 +242,9 @@ reachable over the network still requires one.
 - Providers with their own incompatible native formats will need explicit
   adapters; do not scatter provider-name conditionals through the REPL.
 
-The `/model` menu separates source, model, context and effort. Kaggle appears as
-a provider even before configuration and delegates to the same explicit setup
-used by the top-level command. Recommended is not a synonym for installed:
+The `/model` menu separates source, model, context and effort. Kaggle appears
+only for who already has a Kaggle profile, because Kaggle forbids serving a
+model, and delegates to the same explicit setup used by the top-level command. Recommended is not a synonym for installed:
 Ollama installations come from its live server, while Kaggle candidates come
 from the curated JSON and only appear when `hardware.fits` accepts their exact
 weights and 16K KV cache for the selected accelerator.

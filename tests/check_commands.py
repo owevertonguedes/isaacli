@@ -96,7 +96,9 @@ offered = set(cli_commands.SLASH_COMMANDS)
 aliases = set(cli_commands.COMMAND_ALIASES)
 # `/` and `/?` are answered before the dispatch table and are not offered by the
 # completer on purpose: one is the empty prompt, the other is help's short form.
-extra = {"/", "/?", "/quit"}
+# `/kaggle` answers who types it and is offered to nobody, because Kaggle
+# forbids serving a model.
+extra = {"/", "/?", "/quit", "/kaggle"}
 
 unreachable = sorted(offered - answered)
 check(not unreachable,

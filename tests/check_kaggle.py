@@ -1424,11 +1424,17 @@ check(account_env.get("HOME")
       and "KAGGLE_KEY" not in account_env,
       "account selection moves HOME, which is what the CLI reads its token through")
 
-# `/model` always shows Kaggle, even before a Kaggle profile exists. Selecting
+# `/model` shows Kaggle only to who already has a Kaggle profile. Selecting
 # it must call cli_kaggle.run_kaggle itself, the same function object imported
 # by the top-level `isaacli kaggle` command, rather than a copied flow.
 selector_config = root / "selector" / "config.json"
 config.save({"language": "en", "profiles": {}, "default_profile": None}, selector_config)
+check("kaggle" not in setup_ollama.model_source_entries(
+          config.load(selector_config), setup_ollama.Translator("en"))[0],
+      "/model leads nobody to Kaggle who was not there already")
+config.save({"language": "en", "default_profile": None, "profiles": {"old": {
+    "provider": "openai_compatible", "provider_name": "Kaggle", "model": "m",
+    "base_url": "https://gone.trycloudflare.com/v1"}}}, selector_config)
 original_select = setup_ollama._select
 original_run_kaggle = cli_kaggle.run_kaggle
 kaggle_setup_calls = []
@@ -1443,8 +1449,8 @@ try:
                 setup_ollama.Translator("en"))[0])
         if entry == "kaggle")
     setup_ollama._select = lambda _tr, _title, options, *_args, **_kwargs: (
-        check(any("Kaggle" in option and "not configured" in option for option in options),
-              "Kaggle appears in /model before it is configured"),
+        check(any("Kaggle" in option for option in options),
+              "Kaggle appears in /model once it is configured"),
         kaggle_index,
     )[-1]
     cli_kaggle.run_kaggle = lambda **kwargs: (

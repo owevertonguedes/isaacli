@@ -395,7 +395,6 @@ def _detect_engines(tr, which_fn=None, candidates=()):
 
     entries.append(("api", tr.t("engine.api")))
     entries.append(("modal", tr.t("engine.modal")))
-    entries.append(("kaggle", tr.t("engine.kaggle")))
     return entries, notes
 
 
@@ -1384,10 +1383,9 @@ def _run_setup(input_fn=input, config_file=None, initial_language=None,
                 if api_result == "__engine__":
                     return _run_setup(input_fn, config_file, initial_language=language)
                 return api_result
-            if chosen_engine in ("kaggle", "modal"):
+            if chosen_engine == "modal":
                 return _setup_rented(
-                    run_kaggle if chosen_engine == "kaggle" else run_modal,
-                    language, input_fn, config_file, onboarding_task,
+                    run_modal, language, input_fn, config_file, onboarding_task,
                 )
     except (RuntimeError, ValueError, urllib.error.URLError) as e:
         say(tr.t("setup.error", error=e))
@@ -1565,7 +1563,6 @@ def model_source_entries(data, tr, which_fn=None):
         and item.get("provider_name") != "Kaggle"
         and not _is_local_engine(item)
     ]
-    kaggle_state = "model.configured" if kaggle_profiles else "model.not_configured"
 
     # The same detection the setup screen runs, so a feature that exists in one
     # branch exists in the other. This screen used to be a fixed list, which is
@@ -1577,14 +1574,17 @@ def model_source_entries(data, tr, which_fn=None):
     entries = []
     options = []
     for key, label in engines:
-        if key in ("api", "kaggle", "modal"):
+        if key in ("api", "modal"):
             continue
         entries.append(key)
         options.append(label)
     entries.append("modal")
     options.append(tr.t("engine.modal"))
-    entries.append("kaggle")
-    options.append(tr.t("engine.kaggle.state", state=tr.t(kaggle_state)))
+    # Only for who already has one: Kaggle forbids serving a model, so nobody is
+    # led there from a menu. `isaacli kaggle` still answers when typed.
+    if kaggle_profiles:
+        entries.append("kaggle")
+        options.append(tr.t("engine.kaggle.state", state=tr.t("model.configured")))
     for name, item in api_profiles:
         entries.append(("api", name))
         options.append(f"{item.get('provider_name') or 'API'} · {item.get('model')}")

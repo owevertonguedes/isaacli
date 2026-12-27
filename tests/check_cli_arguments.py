@@ -125,9 +125,16 @@ for word in command_words:
         candidate = (word,) + group
         if candidate in documented:
             answered.add(candidate)
+# Answered and left out of --help on purpose: they start a model on Kaggle,
+# which forbids it. `isaacli kaggle --stop` stays listed, because it only ends one.
+UNLISTED = {("--flow-validation-cpu",), ("--prepare-assets",)}
 undocumented_groups = sorted(
     group for group in flag_groups
-    if not any((word,) + group in documented for word in command_words))
+    if not any((word,) + group in documented for word in command_words)
+    and group not in UNLISTED)
+check(not any(line == ("kaggle",) or line[1:] in UNLISTED for line in documented)
+      and ("kaggle", "--stop") in documented,
+      "--help offers the way out of Kaggle and no way in")
 
 missing_from_help = sorted(" ".join(line) for line in documented - answered)
 check(not missing_from_help,

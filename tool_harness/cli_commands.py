@@ -46,7 +46,6 @@ COMMANDS = (
     ("/score", "cli.cmd.score"),
     ("/workspace", "cli.cmd.workspace"),
     ("/model", "cli.cmd.model"),
-    ("/kaggle", "cli.cmd.kaggle"),
     ("/modal", "cli.cmd.modal"),
     ("/permissions", "cli.cmd.permissions"),
     ("/mode", "cli.cmd.mode"),
