@@ -32,6 +32,9 @@ OFFICIAL_LAYOUTS = {
 
 def install_launcher(bin_dir=None):
     """Install a per-user symlink without overwriting another command."""
+    if config.packaged():
+        say(t("cli.install.packaged"))
+        return 0
     source = HERE.parent / "isaacli"
     target_dir = (
         Path(bin_dir) if bin_dir is not None else Path.home() / ".local" / "bin"
@@ -67,7 +70,8 @@ def uninstall_launcher(
         Path(bin_dir) if bin_dir is not None else Path.home() / ".local" / "bin"
     )
     target = target_dir / "isaacli"
-    if target.is_symlink() or target.exists():
+    packaged = config.packaged()
+    if not packaged and (target.is_symlink() or target.exists()):
         if not target.is_symlink() or target.resolve(strict=False) != source:
             say(t("cli.uninstall.conflict", path=target))
             return 1
@@ -110,7 +114,9 @@ def uninstall_launcher(
         return 0
 
     try:
-        if target.is_symlink():
+        if packaged:
+            say(t("cli.install.packaged"))
+        elif target.is_symlink():
             target.unlink()
             say(t("cli.uninstall.removed", path=target))
         else:
@@ -122,7 +128,7 @@ def uninstall_launcher(
                     say(t("cli.uninstall.purged", path=path))
                     for record, tool in kept.items():
                         say(t("cli.uninstall.tool_kept", path=tool, record=record,
-                              command=f"{source} uninstall --purge "
+                              command=f"{'isaacli' if packaged else source} uninstall --purge "
                                       f"--{record.name.partition('-')[0]}"))
             _report_kept_weights()
     except OSError as error:

@@ -1,0 +1,37 @@
+name: publish
+
+# Sends a release to PyPI. PyPI trusts this workflow by name (Trusted
+# Publishing), so no token is stored anywhere. Started by hand on the tag:
+# gh workflow run publish.yml --ref vX.Y.Z
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # actions/checkout v4, pinned by commit because a tag can be repointed.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # astral-sh/setup-uv v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+
+      - name: Build
+        run: uv build
+
+      - name: Install what was built and start it
+        run: |
+          uv tool install dist/*.whl
+          isaacli --version
+
+      # pypa/gh-action-pypi-publish v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086

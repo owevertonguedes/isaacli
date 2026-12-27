@@ -159,7 +159,12 @@ def open_window():
 
 def _checkout():
     """The tracked files as they are on disk, so nothing private goes in."""
-    listed = _run("git", "-C", ROOT, "ls-files", "-z").stdout.split("\0")
+    if config.packaged():
+        # Installed from a published package: everything in it is public already.
+        listed = [str(path.relative_to(ROOT)) for path in ROOT.rglob("*")
+                  if path.is_file() and path.suffix != ".pyc"]
+    else:
+        listed = _run("git", "-C", ROOT, "ls-files", "-z").stdout.split("\0")
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w:gz") as archive:
         for name in listed:

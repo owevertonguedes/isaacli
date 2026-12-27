@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme"]
+build-backend = "hatchling.build"
+
+[project]
+name = "isaacli"
+description = "A CLI coding agent that runs its commands in a sandbox it cannot leave, built for small local models"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "LICENSING.md"]
+authors = [{ name = "Weverton Guedes" }]
+requires-python = ">=3.10"
+dependencies = ["prompt_toolkit>=3.0.53,<4"]
+dynamic = ["version", "readme"]
+keywords = ["agent", "llm", "ollama", "llama.cpp", "sandbox", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/owevertonguedes/isaacli"
+Issues = "https://github.com/owevertonguedes/isaacli/issues"
+Discussions = "https://github.com/owevertonguedes/isaacli/discussions"
+
+[project.scripts]
+isaacli = "isaacli.tool_harness.launch:main"
+
+[tool.hatch.version]
+path = "tool_harness/cli_presentation.py"
+pattern = 'APP_VERSION = "(?P<version>[^"]+)"'
+
+# Named one by one, so a file nobody meant to publish is never picked up.
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "tool_harness", "contrib", "isaacli", "docs", "README.md", "README.pt-BR.md",
+    "LICENSE", "LICENSING.md", "pyproject.toml",
+]
+
+# Installed as site-packages/isaacli/, laid out like a clone, because the
+# program finds its launcher and templates relative to tool_harness.
+[tool.hatch.build.targets.wheel]
+only-include = ["tool_harness", "contrib", "isaacli"]
+
+[tool.hatch.build.targets.wheel.sources]
+"" = "isaacli"
+
+# On PyPI there is no repository around the README, so its links need the address.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{ path = "README.md" }]
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '!\[(.*?)\]\((?!https?://)(.*?)\)'
+replacement = '![\1](https://raw.githubusercontent.com/owevertonguedes/isaacli/main/\2)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(?<!!)\[([^\]]*)\]\((?!https?://|#)(.*?)\)'
+replacement = '[\1](https://github.com/owevertonguedes/isaacli/blob/main/\2)'
+
+# Keeps `uv run` inside a clone from trying to install the clone.
+[tool.uv]
+package = false

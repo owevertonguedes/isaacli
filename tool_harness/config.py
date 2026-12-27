@@ -23,6 +23,11 @@ def is_local_endpoint(base_url) -> bool:
     return (host or "").lower() in {h.strip("[]") for h in LOCAL_HOSTS}
 
 
+def packaged():
+    """Whether pip, pipx or uv installed this copy, which makes the command theirs."""
+    return Path(__file__).resolve().parents[2].name in ("site-packages", "dist-packages")
+
+
 def config_path() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME")
     root = Path(base).expanduser() if base else Path.home() / ".config"

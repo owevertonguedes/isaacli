@@ -24,6 +24,10 @@ present and `flatpak-spawn` is available, it executes the resolved launcher once
 on the host with `flatpak-spawn --host`; the host invocation no longer has the
 Flatpak environment, so it cannot loop.
 
+## Installed as a Python package
+
+With `uv tool install` or `pipx install`, the `isaacli` command belongs to the tool that created it. `isaacli install` therefore adds nothing, and `isaacli uninstall` says how to remove the command (`uv tool uninstall isaacli` or `pipx uninstall isaacli`). `isaacli uninstall --purge` still deletes the data isaacli keeps, so run it first if you want both gone. `bwrap` is a system package and has to be installed either way.
+
 ## Removal levels
 
 | Command | Removes | Preserves |

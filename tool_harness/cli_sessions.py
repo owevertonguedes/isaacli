@@ -18,6 +18,7 @@ from pathlib import Path
 
 import agent
 import computer
+import config
 import local_models
 import terminal_ui
 import workspace_instructions
@@ -128,7 +129,7 @@ def _resume_command(session_id):
     verb = "agent " if computer.active else ""
     if global_on_path:
         try:
-            if Path(global_on_path).resolve() == launcher.resolve():
+            if config.packaged() or Path(global_on_path).resolve() == launcher.resolve():
                 return f"isaacli {verb}--resume {session_id}"
         except OSError:
             pass

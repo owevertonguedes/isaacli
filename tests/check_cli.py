@@ -9,6 +9,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,38 @@ with redirect_stdout(io.StringIO()):
 check(conflicting_install == 1
       and (install_dir / "isaacli").read_text(encoding="utf-8") == "another command",
       "install never overwrites an existing command")
+
+# Installed by pip, pipx or uv the command is theirs: `install` must not add a
+# second one, and `uninstall` must not fail over a link it does not own.
+site = root / "site-packages"
+shutil.copytree(HERE.parent / "tool_harness", site / "isaacli" / "tool_harness",
+                ignore=shutil.ignore_patterns("__pycache__", "sandbox", "cli_sessions",
+                                              "feedback", "curation"))
+shutil.copy(HERE.parent / "isaacli", site / "isaacli" / "isaacli")
+package_home = root / "package-home"
+(package_home / ".local" / "bin").mkdir(parents=True)
+theirs = package_home / ".local" / "bin" / "isaacli"
+theirs.write_text("made by the package tool", encoding="utf-8")
+
+
+def packaged_run(*arguments):
+    return subprocess.run(
+        [sys.executable, "-c",
+         "from isaacli.tool_harness.launch import main; main()", *arguments],
+        capture_output=True, text=True, check=False,
+        env={"PATH": os.environ["PATH"], "HOME": str(package_home),
+             "PYTHONPATH": str(site)})
+
+
+packaged_results = [packaged_run(*line) for line in
+                    (["--version"], ["install"], ["uninstall"])]
+check([result.returncode for result in packaged_results] == [0, 0, 0]
+      and "Isaac CLI v" in packaged_results[0].stdout
+      and all("uv tool uninstall isaacli" in result.stdout.replace("\n", " ")
+              for result in packaged_results[1:])
+      and theirs.read_text(encoding="utf-8") == "made by the package tool",
+      f"a copy installed as a package starts and leaves the command to its owner "
+      f"({[(r.returncode, r.stdout[-200:], r.stderr[-300:]) for r in packaged_results]})")
 
 purge_root = root / "purge"
 purge_bin = purge_root / "bin"

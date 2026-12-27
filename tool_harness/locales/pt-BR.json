@@ -134,6 +134,7 @@
   "cli.setup.incomplete": "setup não concluído; corrija o motor e tente de novo",
   "cli.setup.usage": "use: isaacli setup",
   "cli.install.usage": "use: ./isaacli install",
+  "cli.install.packaged": "Esta cópia veio de um pacote Python, então o comando isaacli pertence à ferramenta que o instalou. Para remover o comando: uv tool uninstall isaacli, ou pipx uninstall isaacli.",
   "cli.install.success": "isaacli instalado em {path}",
   "cli.install.already": "isaacli já está instalado em {path}",
   "cli.install.conflict": "Não foi possível instalar: {path} já existe e pertence a outra instalação.",
