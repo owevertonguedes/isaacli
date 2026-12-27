@@ -219,8 +219,11 @@ class CommandsMixin:
             else:
                 try:
                     data = config.load(self.config_file)
-                except ValueError:
-                    data = config.empty_config()
+                except ValueError as e:
+                    # Taking the file for an empty one read the name of a saved
+                    # profile as an Ollama model.
+                    say(t("cli.config.error", error=e))
+                    return True
                 item = (data.get("profiles") or {}).get(arg)
                 if item:
                     self.apply_profile(item, name=arg)
@@ -300,8 +303,11 @@ class CommandsMixin:
             from i18n import SUPPORTED_LANGUAGES
             try:
                 data = config.load(self.config_file)
-            except ValueError:
-                data = config.empty_config()
+            except ValueError as e:
+                # An empty configuration saved over this file would take every
+                # profile with it.
+                say(t("cli.config.error", error=e))
+                return True
             codes = list(SUPPORTED_LANGUAGES)
             current = data.get("language") or "en"
             initial = codes.index(current) if current in codes else 0
@@ -313,8 +319,7 @@ class CommandsMixin:
                 more_above=t("ui.more_above", count="{count}"),
                 more_below=t("ui.more_below", count="{count}"),
             )
-            data["language"] = codes[index]
-            config.save(data, self.config_file)
+            self._save_preference(data, "language", codes[index])
             self.tr = set_language(codes[index])
             self._log("meta", event="language", language=codes[index])
             # Full-screen selector: come back through redraw_session like /setup

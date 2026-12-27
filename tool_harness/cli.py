@@ -656,10 +656,17 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             return (f"$ {cmd}\nDENIED BY USER: the command was not authorized.\n"
                     "(exit code: 126)")
         if index in (1, 2) and rule:
-            config.add_permission(
-                data, rule, workspace=self.workspace if index == 1 else None,
-            )
-            config.save(data, self.config_file)
+            try:
+                # Read again: another window may have saved while this one asked.
+                data = config.load(self.config_file)
+                config.add_permission(
+                    data, rule, workspace=self.workspace if index == 1 else None,
+                )
+                config.save(data, self.config_file)
+            except ValueError as e:
+                # Allowed this once. Saving would replace the unreadable file,
+                # profiles included, with one that holds only this rule.
+                say(t("cli.config.error", error=e))
         decision = {0: "once", 1: "workspace", 2: "global"}[index]
         self._log("permission", cmd=cmd, rule=rule, decision=decision)
         return execution.run_command(cmd, authorized=True)

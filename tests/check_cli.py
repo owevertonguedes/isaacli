@@ -2464,6 +2464,36 @@ check(config.load(config_home)["profiles"] == {"other": {"model": "m3"}},
       "a profile deleted meanwhile is not brought back")
 config.save(held, config_home)
 
+# A file with a trailing comma still holds every profile. Nothing here may put an
+# empty configuration in its place.
+broken_config = Path(tempfile.mkdtemp()) / "config.json"
+broken_text = '{"profiles": {"mine": {"model": "m"}},}'
+broken_config.write_text(broken_text, encoding="utf-8")
+careful = app.IsaacCLI("m", ".", 4, autostart_ollama=False, config_file=broken_config)
+careful.redraw_session = careful.announce_model_change = lambda *_a, **_k: None
+import execution as jail
+original_inline, original_run = app.terminal_ui.select_inline, jail.run_command
+ran_once = []
+try:
+    app.terminal_ui.select = lambda *_a, **_k: 1
+    app.terminal_ui.select_inline = lambda *_a, **_k: 2
+    jail.run_command = lambda cmd, authorized=False: (
+        ran_once.append(authorized) or "(exit code: 0)")
+    with redirect_stdout(io.StringIO()) as said:
+        careful.internal_command("/language")
+        careful.internal_command("/model mine")
+        careful._approve_and_run("touch x")
+finally:
+    app.terminal_ui.select = original_select
+    app.terminal_ui.select_inline = original_inline
+    jail.run_command = original_run
+check(broken_config.read_text(encoding="utf-8") == broken_text,
+      "an unreadable config.json is never written over by /language or a saved rule")
+check(careful.model == "m" and careful.provider.get("provider") == "ollama"
+      and said.getvalue().count("invalid configuration in") >= 3,
+      f"and each of the three says what is wrong with it: {said.getvalue()!r}")
+check(ran_once == [True], "the command that was approved still runs, this once")
+
 # ---- context management, proven by effect ----------------------------------
 # Turning it off through the screen has to change what the agent does, not just
 # what the file says. The same oversized conversation is run through
