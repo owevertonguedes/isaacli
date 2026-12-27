@@ -8,9 +8,9 @@ Every coding agent reads and edits files. What separates one from another is wha
 
 ![The agent asks for permission, the user allows the command, and it still fails with a read-only file system](docs/assets/demo.gif)
 
-*Recorded with Ornith-1.5-9B-Q4_K_M served through llama.cpp, played back at 3x. The tokens per second belong to that model on that card, not to isaacli.*
+*Recorded with Qwen4-35B-A3B at two bits (UD-IQ2_XS), served through llama.cpp on a GTX 1650 with 4 GB of VRAM and 16 GB of RAM, played back at 2x. The tokens per second belong to that model on that machine, not to isaacli.*
 
-The model was not being careful and the permission was not refused: `/etc` is read-only inside the sandbox, so nothing was written. The harness also contradicts the model's own summary whenever a command failed.
+The permission was given and the command did run: `/etc` is read-only inside the sandbox, so nothing was written. The harness also contradicts the model's own summary whenever a command failed.
 
 ## Quickstart
 
@@ -76,6 +76,6 @@ It limits what a model can do by accident. It is not a barrier against a comprom
 
 ## Contributing
 
-Tried it? [Open an issue](https://github.com/owevertonguedes/isaacli/issues/new) with your card, your model and what happened, even if it all worked. Failures on other hardware are the most useful thing you can send.
+Tried it? [Start a discussion](https://github.com/owevertonguedes/isaacli/discussions) or [open an issue](https://github.com/owevertonguedes/isaacli/issues/new) with your card, your model and what happened, even if it all worked. Failures on other hardware are the most useful thing you can send.
 
 [AGPLv3](LICENSE): free to use, study and modify. Offering isaacli as a closed network service requires a commercial license, and a pull request grants the right to include it in one; see [LICENSING.md](LICENSING.md).

@@ -108,7 +108,7 @@ The suggested models are ordered by the task you declare at setup, because no si
 Installed tags are read live from the Ollama API. The model menu has two
 sections:
 
-- a small curated recommendation list (Qwen3.6 35B-A3B UD-IQ1_M first), which is
+- a small curated recommendation list, ordered by the task you declare, which is
   data in `tool_harness/model_catalog.json`, not model-specific branches in the
   code;
 - everything the local server reports as installed.

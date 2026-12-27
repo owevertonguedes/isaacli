@@ -8,9 +8,9 @@ Todo agente de código lê e edita arquivos. O que separa um do outro é o que a
 
 ![O agente pede permissão, o usuário autoriza, e o comando falha assim mesmo com sistema de arquivos somente leitura](docs/assets/demo.gif)
 
-*Gravado com o Ornith-1.5-9B-Q4_K_M servido pelo llama.cpp, reproduzido a 3x. Os tokens por segundo são daquele modelo naquela placa, não do isaacli.*
+*Gravado com o Qwen4-35B-A3B a dois bits (UD-IQ2_XS), servido pelo llama.cpp numa GTX 1650 com 4 GB de VRAM e 16 GB de RAM, reproduzido a 2x. Os tokens por segundo são daquele modelo naquela máquina, não do isaacli.*
 
-O modelo não estava tomando cuidado e a permissão não foi negada: `/etc` é somente leitura dentro do sandbox, então nada foi escrito. O harness também contradiz o resumo do próprio modelo sempre que um comando falha.
+A permissão foi dada e o comando rodou: `/etc` é somente leitura dentro do sandbox, então nada foi escrito. O harness também contradiz o resumo do próprio modelo sempre que um comando falha.
 
 ## Começando
 
@@ -76,6 +76,6 @@ Isso limita o que um modelo pode fazer por acidente. Não é barreira contra uma
 
 ## Contribuindo
 
-Testou? [Abra uma issue](https://github.com/owevertonguedes/isaacli/issues/new) com a sua placa, o modelo e o que aconteceu, mesmo que tudo tenha funcionado. Falhas em outro hardware são o que mais ajuda.
+Testou? [Comece uma conversa](https://github.com/owevertonguedes/isaacli/discussions) ou [abra uma issue](https://github.com/owevertonguedes/isaacli/issues/new) com a sua placa, o modelo e o que aconteceu, mesmo que tudo tenha funcionado. Falhas em outro hardware são o que mais ajuda.
 
 [AGPLv3](LICENSE): livre para usar, estudar e modificar. Oferecer o isaacli como serviço de rede fechado exige licença comercial, e um pull request concede o direito de incluí-lo em uma; veja [LICENSING.md](LICENSING.md).
