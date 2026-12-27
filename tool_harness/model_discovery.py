@@ -289,11 +289,10 @@ def _select_gguf(files, selector=None):
             return matches[0]
         # Q6_K is also the start of Q6_K_L: the file at exactly that precision
         # is the one that was asked for.
-        for pool in (weight_files(files), files):
-            same = [name for name in pool
-                    if quantization_label(name).casefold() == wanted]
-            if len(same) == 1:
-                return same[0]
+        same = [name for name in weight_files(files)
+                if quantization_label(name).casefold() == wanted]
+        if len(same) == 1:
+            return same[0]
         # A file in a subfolder is a variant of the one at the top: JetBrains
         # publishes Mellum2.1's Q4_K_M at the root and an MTP-grafted Q4_K_M
         # under mtp/. Asking for the precision means the plain one; a variant
@@ -308,8 +307,11 @@ def _select_gguf(files, selector=None):
         raise DiscoveryError(text(
             "model.discovery.error.many_matches", selector=selector,
         ))
-    preferred = [name for name in (weight_files(files) or files)
-                 if "q4_k_m" in name.casefold()]
+    # With every weight split into parts, a part is what gets named, so that the
+    # caller refuses the repository for that and not a drafter passing for it.
+    pool = (weight_files(files)
+            or [name for name in files if SPLIT_GGUF.search(name)] or files)
+    preferred = [name for name in pool if "q4_k_m" in name.casefold()]
     if preferred:
         return min(preferred, key=len)
     # No Q4_K_M: the precision nearest to four bits stands in, so a repository

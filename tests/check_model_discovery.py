@@ -1021,6 +1021,16 @@ for listed in (["mmproj-BF16.gguf", "M-Q4_K_M-00001-of-00002.gguf"], ["mmproj-BF
     except model_discovery.DiscoveryError:
         picked = "refused"
     check("mmproj" not in picked and "imatrix" not in picked, f"nor when no whole weight is published ({picked})")
+split_only = ["mmproj-F32.gguf", "MTP/dflash-M-Q4_K_M.gguf",
+              "UD-Q4_K_M/M-UD-Q4_K_M-00001-of-00002.gguf",
+              "UD-Q4_K_M/M-UD-Q4_K_M-00002-of-00002.gguf"]
+for wanted in (None, "Q4_K_M"):
+    try:
+        picked = model_discovery._select_gguf(split_only, wanted)
+    except model_discovery.DiscoveryError:
+        picked = "refused"
+    check(picked == "refused" or "-of-" in picked,
+          f"nor a drafter when every weight is split into parts ({wanted}: {picked})")
 long_shelf = [f"M-Q{bits}_{size}.gguf" for bits in range(1, 9) for size in "ABCDE"]
 check(len(model_discovery.quantization_variants(
           {"repo": "org/M-GGUF", "file": long_shelf[0], "files": long_shelf},
