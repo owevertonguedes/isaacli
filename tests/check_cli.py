@@ -874,6 +874,12 @@ check(app._destructive_command("rm notes.txt")
       and not app._destructive_command("git status")
       and not app._destructive_command("ls"),
       "destructive commands are recognised so approval is not a reflex")
+check(app._destructive_command("cat notes.txt && rm -rf .")
+      and app._destructive_command("ls; git push --force")
+      and app._destructive_command("ls &&(rm x)")
+      and not app._destructive_command("cat notes.txt | head")
+      and not app._destructive_command("grep 'a; rm b' notes.txt"),
+      "a destructive command is recognised anywhere in the line, and not inside quotes")
 
 issue_url = "https://github.com/aws-cloudformation/cloudformation-validate/issues/246"
 check(tools._normalize_web_url(issue_url) ==

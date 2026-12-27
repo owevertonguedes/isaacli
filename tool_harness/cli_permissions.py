@@ -65,9 +65,27 @@ def _destructive_command(cmd):
     extra warning costs a line of text, a missing one costs the habit of reading
     before pressing enter.
     """
-    parts = _command_parts(cmd)
-    if not parts:
-        return False
+    return any(_destructive_parts(parts) for parts in _line_commands(cmd))
+
+
+def _line_commands(cmd):
+    """Every command of a line, split where the shell would start another one."""
+    try:
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    commands = [[]]
+    for word in words:
+        if word and set(word) <= set(";&|()"):
+            commands.append([])
+        else:
+            commands[-1].append(word)
+    return [parts for parts in commands if parts]
+
+
+def _destructive_parts(parts):
     if parts[0] in DESTRUCTIVE_COMMANDS:
         return True
     if parts[0] == "git":
