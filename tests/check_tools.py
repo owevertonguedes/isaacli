@@ -176,6 +176,26 @@ with tempfile.TemporaryDirectory() as tmp:
           and "tools.execute(list_dir)" in loud_err.getvalue(),
           "--debug prints the traceback and the site without changing the result")
 
+    class FullDisk(io.StringIO):
+        def write(self, _text):
+            raise OSError(28, "No space left on device")
+
+    try:
+        tools.IMPLS["list_dir"] = exploding_impl
+        debug_module.enable(True)
+        sys.stderr = FullDisk()
+        try:
+            unwritable = tools.execute("list_dir", {})
+            debug_module.note("check_tools", "a note with nowhere to go")
+        except OSError as error:
+            unwritable = f"raised {error}"
+    finally:
+        sys.stderr = original_stderr
+        tools.IMPLS["list_dir"] = original_impl
+        debug_module.enable(False)
+    check(unwritable == quiet,
+          f"--debug with nowhere to write changes nothing either: {unwritable!r}")
+
     # --- replace_between ---------------------------------------------------
     document = (
         "<html>\n"

@@ -38,6 +38,15 @@ def enabled_from_environment():
     return os.environ.get("ISAACLI_DEBUG", "").strip().lower() in ("1", "true", "yes")
 
 
+def _write(text):
+    """Print one report. A full disk or a closed pipe loses the report, never the caller:
+    this runs inside the handlers that were absorbing something else."""
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def _is_news(site, cause):
     """Whether this cause is new at this site and the site may still report."""
     if not ENABLED:
@@ -47,9 +56,8 @@ def _is_news(site, cause):
         return False
     seen.add(cause)
     if len(seen) > MAX_CAUSES_PER_SITE:
-        print(f"\n--- isaacli --debug: {site}: {MAX_CAUSES_PER_SITE} different "
-              "causes shown, further ones from here are hidden", file=sys.stderr)
-        sys.stderr.flush()
+        _write(f"\n--- isaacli --debug: {site}: {MAX_CAUSES_PER_SITE} different "
+               "causes shown, further ones from here are hidden")
         return False
     return True
 
@@ -65,15 +73,12 @@ def note(site, message):
     """
     if not _is_news(site, str(message)):
         return
-    print(f"\n--- isaacli --debug: {site}: {message}", file=sys.stderr)
-    sys.stderr.flush()
+    _write(f"\n--- isaacli --debug: {site}: {message}")
 
 
 def swallowed(site):
     """Call from inside an except block, naming the site that absorbs it."""
     if not _is_news(site, repr(sys.exc_info()[1])):
         return
-    print(f"\n--- isaacli --debug: exception absorbed at {site} ---",
-          file=sys.stderr)
-    traceback.print_exc(file=sys.stderr)
-    sys.stderr.flush()
+    _write(f"\n--- isaacli --debug: exception absorbed at {site} ---\n"
+           + traceback.format_exc().rstrip("\n"))
