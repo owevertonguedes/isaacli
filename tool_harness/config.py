@@ -2,8 +2,11 @@
 import json
 import os
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
+
+import debug
 
 
 CONFIG_VERSION = 1
@@ -48,7 +51,14 @@ def save_secret(name, value, path=None):
     if target.exists():
         try:
             data = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            if not isinstance(data, dict):
+                raise ValueError(f"expected an object, found {type(data).__name__}")
+        except (OSError, ValueError) as error:
+            # Whatever is in there may still hold keys typed by hand: it is set
+            # aside, never written over.
+            aside = target.with_name(f"{target.name}.unreadable-{time.time_ns()}")
+            target.rename(aside)
+            debug.note("config.save_secret", f"{error}; the old file is now {aside}")
             data = {}
     data[name] = value
     save(data, target)
@@ -73,7 +83,7 @@ def delete_secret(name, path=None):
         data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    if name not in data:
+    if not isinstance(data, dict) or name not in data:
         return False
     data.pop(name)
     save(data, target)
@@ -187,6 +197,10 @@ def profile(data, name=None):
 
 
 def profile_for_model(data, model):
+    """The saved profile for a model: the default one when several share it."""
+    default = profile(data)
+    if default[1] and default[1].get("model") == model:
+        return default
     for name, item in (data.get("profiles") or {}).items():
         if item.get("model") == model:
             return name, item

@@ -832,6 +832,21 @@ cli_api = app.IsaacCLI(
     config_file=root / "config-provider.json",
 )
 # The helper looks for secrets.json next to the config; use the expected path.
+twins = {"default_profile": "b", "profiles": {"a": {"model": "m", "num_ctx": 1024},
+                                             "b": {"model": "m", "num_ctx": 2048}}}
+check(config.profile_for_model(twins, "m")[0] == "b"
+      and config.profile_for_model(dict(twins, default_profile=None), "m")[0] == "a",
+      "two profiles on one model: the one the user made the default answers")
+for broken in ('"a string"', "null", "[1]", "{cut"):
+    odd = root / "odd-secrets" / "secrets.json"
+    odd.parent.mkdir(exist_ok=True)
+    odd.write_text(broken, encoding="utf-8")
+    config.save_secret("api:odd", "key", odd)
+    kept = list(odd.parent.glob("secrets.json.unreadable-*"))
+    check(config.load_secret("api:odd", odd) == "key"
+          and [item.read_text(encoding="utf-8") for item in kept] == [broken],
+          f"a secrets file holding {broken} is set aside, not lost and not a crash")
+    kept[0].unlink()
 config.save_secret("api:test", "key",
                    (root / "config-provider.json").with_name("secrets.json"))
 api_provider = cli_api._provider_from_profile({
