@@ -31,12 +31,12 @@ WINDOW_CHOICES = (4096, 8192, 16384, 32768, 65536, 131072)
 TEMPERATURE_CHOICES = (0.0, 0.2, 0.5, 0.7, 1.0)
 OUTPUT_TOKEN_CHOICES = (2048, 4096, 6144, 8192, 12288, 16384)
 
-# Where a value came from. `hand` is the honest answer for a number that is in
-# the file with nothing saying a screen put it there, which is the state
-# `num_ctx: 8192` was found in.
+# Where a value came from. `profile` is the honest answer for a number that is in
+# the file with nothing saying this screen put it there: the setup screens write
+# some, and so does a hand, and the file does not say which.
 ORIGIN_CHOSEN = "cli.config.origin.chosen"
 ORIGIN_DEFAULT = "cli.config.origin.default"
-ORIGIN_HAND = "cli.config.origin.hand"
+ORIGIN_PROFILE = "cli.config.origin.profile"
 # "Not set" does not mean the same thing for every row, and one label for both
 # said, of the temperature, that the server's window is whatever started it.
 # Each row names the key that describes its own absence.
@@ -45,11 +45,11 @@ ORIGIN_INHERITED = "cli.config.origin.inherited"
 
 
 def _origin(item, key, unset=ORIGIN_UNSET):
-    """Whether a profile value was chosen on this screen or written by hand."""
+    """Whether a profile value was chosen on this screen or was already there."""
     if item is None or item.get(key) is None:
         return unset
     sources = item.get("chosen_in_isaacli") or []
-    return ORIGIN_CHOSEN if key in sources else ORIGIN_HAND
+    return ORIGIN_CHOSEN if key in sources else ORIGIN_PROFILE
 
 
 def _record_choice(item, key, value):
@@ -140,9 +140,33 @@ class ConfigMixin:
             except (EOFError, KeyboardInterrupt):
                 # Backing out of one setting is not backing out of the screen.
                 continue
+            except ValueError as e:
+                # The file was read again to save into it, and it no longer can be.
+                message = t("cli.config.error", error=e)
+                break
             if outcome:
                 message = outcome
         self.redraw_session(message)
+
+    def _save_preference(self, data, key, value, name=None):
+        """Change one value in the file as it is now; False when its profile is gone.
+
+        The menu may have been open for an hour, and another window saves to the
+        same file: writing back what was read on opening undid all of that.
+        """
+        # ponytail: no lock, two saves in the same instant still race.
+        fresh = config.load(self.config_file)
+        if name is None:
+            fresh[key] = value
+        else:
+            item = fresh["profiles"].get(name)
+            if item is None:
+                return False
+            _record_choice(item, key, value)
+        config.save(fresh, self.config_file)
+        data.clear()
+        data.update(fresh)
+        return True
 
     def _config_rows(self, data, item):
         """One row per setting: what it is, what it is now, where that came from."""
@@ -198,9 +222,8 @@ class ConfigMixin:
                       initial=initial)
         value = (OUTPUT_TOKEN_CHOICES[index]
                  if index < len(OUTPUT_TOKEN_CHOICES) else None)
-        _record_choice(item, "max_output_tokens", value)
-        data["profiles"][name] = item
-        config.save(data, self.config_file)
+        if not self._save_preference(data, "max_output_tokens", value, name):
+            return t("cli.config.no_profile")
         self.max_output_tokens = value
         self._log("meta", event="max_output_tokens", profile=name, value=value)
         return t("cli.config.output_tokens.set", value=value) if value else t(
@@ -211,9 +234,8 @@ class ConfigMixin:
         index = _menu(t("cli.config.context.title"),
                       t("cli.config.context.explain"), options,
                       initial=0 if self.manage_context else 1)
+        self._save_preference(data, "context_management", index == 0)
         self.manage_context = index == 0
-        data["context_management"] = self.manage_context
-        config.save(data, self.config_file)
         self._log("meta", event="context_management", value=self.manage_context)
         # Saying it again on the way out is the point: off is not "turn off the
         # interruption", it is "let the request fail with its cause on screen".
@@ -225,9 +247,8 @@ class ConfigMixin:
         index = _menu(t("cli.config.thinking.title"),
                       t("cli.config.thinking.explain"), options,
                       initial=0 if self.show_thinking else 1)
+        self._save_preference(data, "show_thinking", index == 0)
         self.show_thinking = index == 0
-        data["show_thinking"] = self.show_thinking
-        config.save(data, self.config_file)
         self._log("meta", event="show_thinking", value=self.show_thinking)
         return t("cli.config.thinking.now_on" if self.show_thinking
                  else "cli.config.thinking.now_off")
@@ -247,9 +268,8 @@ class ConfigMixin:
         index = _menu(t("cli.config.window.title"), explanation, options,
                       initial=initial)
         value = WINDOW_CHOICES[index] if index < len(WINDOW_CHOICES) else None
-        _record_choice(item, "num_ctx", value)
-        data["profiles"][name] = item
-        config.save(data, self.config_file)
+        if not self._save_preference(data, "num_ctx", value, name):
+            return t("cli.config.no_profile")
         self.num_ctx = value
         self._log("meta", event="num_ctx", profile=name, num_ctx=value)
         if value is None:
@@ -270,9 +290,8 @@ class ConfigMixin:
                       initial=initial)
         value = (TEMPERATURE_CHOICES[index] if index < len(TEMPERATURE_CHOICES)
                  else None)
-        _record_choice(item, "temperature", value)
-        data["profiles"][name] = item
-        config.save(data, self.config_file)
+        if not self._save_preference(data, "temperature", value, name):
+            return t("cli.config.no_profile")
         self.temperature = value
         self._log("meta", event="temperature", profile=name, temperature=value)
         if value is None:

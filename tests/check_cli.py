@@ -2364,9 +2364,10 @@ check(handled and dispatched == [True],
 # reason the origin column exists.
 rows, _ = run_config([5])
 check(any("8192" in option or "8K" in option for option in rows[0][1])
-      and any(Translator("en").t("cli.config.origin.hand") in option
+      and any(Translator("en").t("cli.config.origin.profile") in option
               for option in rows[0][1]),
-      f"a window written into config.json by hand is labelled as such: {rows[0][1]}")
+      "a window this screen did not write is said to come from the profile, not "
+      f"from a hand nobody saw: {rows[0][1]}")
 
 # Set it from the screen: 16384 is index 2 of WINDOW_CHOICES. The row that comes
 # back has to stop calling it a hand edit, because now it is not one.
@@ -2377,7 +2378,7 @@ check(saved.get("num_ctx") == 16_384 and drive.num_ctx == 16_384,
 rows, _ = run_config([5])
 check(any(Translator("en").t("cli.config.origin.chosen") in option
           for option in rows[0][1])
-      and not any(Translator("en").t("cli.config.origin.hand") in option
+      and not any(Translator("en").t("cli.config.origin.profile") in option
                   for option in rows[0][1]),
       f"a window chosen on the screen is labelled as chosen: {rows[0][1]}")
 
@@ -2413,6 +2414,55 @@ rows, _ = run_config([3, len(cli_config.OUTPUT_TOKEN_CHOICES), 5])
 saved = config.load(config_home)["profiles"]["local"]
 check("max_output_tokens" not in saved and drive.max_output_tokens is None,
       f"automatic output removes the request ceiling: {saved}")
+
+# Another window saves while this menu is open: only the value changed here is
+# written, over the file as it is by then.
+def answer_after(outside, *script):
+    """Answer the menu, letting another window touch the file after the first row."""
+    pending = list(script)
+
+    def select(_title, _options, **_kwargs):
+        if len(pending) == len(script) - 1:
+            outside()
+        return pending.pop(0)
+    cli_config.terminal_ui.select = select
+    try:
+        with redirect_stdout(io.StringIO()) as out:
+            drive.config_screen()
+    finally:
+        cli_config.terminal_ui.select = original_select
+    return out.getvalue()
+
+
+def other_window():
+    data = config.load(config_home)
+    data["profiles"]["from-another-window"] = {"model": "m2"}
+    config.save(data, config_home)
+
+
+answer_after(other_window, 4, 1, 5)
+after_toggle = config.load(config_home)
+answer_after(lambda: None, 4, 0, 5)
+check("from-another-window" in after_toggle["profiles"]
+      and after_toggle["show_thinking"] is False,
+      f"a profile saved meanwhile survives this screen: {sorted(after_toggle['profiles'])}")
+for row, choice in ((1, 1), (2, 1), (3, 1)):
+    def recreate():
+        data = config.load(config_home)
+        data["profiles"].pop("from-another-window", None)
+        data["permissions"]["global"] = [f"rule-{row}"]
+        config.save(data, config_home)
+    answer_after(recreate, row, choice, 5)
+    left = config.load(config_home)
+    check("from-another-window" not in left["profiles"]
+          and left["permissions"]["global"] == [f"rule-{row}"],
+          f"row {row} writes its own value and nothing it read earlier: {left}")
+held = json.loads(config_home.read_text(encoding="utf-8"))
+gone = answer_after(lambda: config.save(
+    {**held, "profiles": {"other": {"model": "m3"}}}, config_home), 1, 1, 5)
+check(config.load(config_home)["profiles"] == {"other": {"model": "m3"}},
+      "a profile deleted meanwhile is not brought back")
+config.save(held, config_home)
 
 # ---- context management, proven by effect ----------------------------------
 # Turning it off through the screen has to change what the agent does, not just

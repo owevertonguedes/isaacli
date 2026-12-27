@@ -561,7 +561,7 @@
   "cli.config.output_tokens.automatic_set": "Maximum output is automatic; the server uses the actual space left in the context.",
   "cli.config.origin.chosen": "chosen by you",
   "cli.config.origin.default": "isaacli default",
-  "cli.config.origin.hand": "written into config.json by hand",
+  "cli.config.origin.profile": "from the saved profile",
   "cli.config.origin.unset": "never set, so the default holds",
   "cli.config.context.title": "Context management",
   "cli.config.context.explain": "On: isaacli offers to compact the oldest tool results before the window overflows. Off: nothing is compacted and nothing is dropped, and a request that does not fit fails with the numbers and the cause on screen.",

@@ -561,7 +561,7 @@
   "cli.config.output_tokens.automatic_set": "Máximo de saída automático; o servidor usa o espaço real restante no contexto.",
   "cli.config.origin.chosen": "escolhida por você",
   "cli.config.origin.default": "padrão do isaacli",
-  "cli.config.origin.hand": "escrita no config.json à mão",
+  "cli.config.origin.profile": "do perfil salvo",
   "cli.config.origin.unset": "nunca definida, então vale o padrão",
   "cli.config.context.title": "Gestão de contexto",
   "cli.config.context.explain": "Ligada: o isaacli oferece compactar os resultados de ferramenta mais antigos antes de a janela estourar. Desligada: nada é compactado e nada é descartado, e um pedido que não couber falha com os números e a causa na tela.",
