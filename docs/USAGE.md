@@ -288,8 +288,10 @@ being a decision.
 `/permissions` lists the saved rules and can clear the workspace or global set.
 
 A saved rule covers the program, not what one line adds to it. `find -delete`, a
-push that forces or deletes, and any line with a pipe, a redirection or a second
-command ask every time, even with a rule for `find`, `git push` or `ls`.
+push that forces or deletes, a read told to write a file (`git diff --output`),
+and any line with a pipe, a redirection or a second command ask every time, even
+with a rule for `find`, `git push` or `ls`. An operator inside quotes is text, so
+`grep "a|b" file` is still a single command.
 
 Approval is the decision, not a suggestion. The allowlist decides what runs
 *without asking*; it is not a list of things you are forbidden to do. Say yes and
