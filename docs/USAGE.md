@@ -99,6 +99,10 @@ profile exists.
 
 ### Local models through Ollama
 
+### How the suggested models are ordered
+
+The suggested models are ordered by the task you declare at setup, because no single score answers every question. Fixing a bug leads with Terminal-Bench 4.1 (an agent working in a terminal), building something new with FrontierCode-AA 2.0 (writing new code), and explaining code with the Intelligence Index (broad reasoning). Those three come from [Artificial Analysis](https://artificialanalysis.ai), which runs its own evaluations on the original weights and is shown as "AA" on the row. Models it has not evaluated fall back to the scores their makers published, such as SWE-bench, with the publisher named on the row. A score describes the original weights, not the quantized file you download, and no row compares numbers from different benchmarks.
+
 Installed tags are read live from the Ollama API. The model menu has two
 sections:
 
