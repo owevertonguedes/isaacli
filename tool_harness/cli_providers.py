@@ -55,6 +55,20 @@ class ProvidersMixin:
         cli_kaggle.stop_profile_session(held, self.config_file)
         self.kaggle_profile = None
 
+    def hold_kaggle_session(self):
+        """Count this window as a user of the kernel behind its profile, if any.
+
+        `/kaggle` did this and `/model`, which launches a kernel from its own
+        list, did not: that kernel had no window to end it, and went on
+        spending quota after the model was changed or the program was closed.
+        """
+        if not self.profile_name:
+            return
+        import cli_kaggle
+
+        if cli_kaggle.hold_profile_session(self.profile_name, self.config_file):
+            self.kaggle_profile = self.profile_name
+
     def apply_profile(self, item, name=None):
         """Everything a chosen profile decides about the next request.
 
@@ -94,6 +108,7 @@ class ProvidersMixin:
         self.max_output_tokens = item.get("max_output_tokens")
         self.provider = provider
         self.profile_name = name
+        self.hold_kaggle_session()
 
     def _profile_in_use(self, data):
         """(name, item) of the profile this session runs, not the default one.

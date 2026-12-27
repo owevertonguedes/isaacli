@@ -2177,6 +2177,36 @@ try:
     switching.apply_profile({"model": "somewhere-else"}, name="other")
     check(stopped_kernels == ["kaggle-qwen"],
           "and the next switch has nothing left to end, so it ends nothing twice")
+    # The model list launches kernels too, and what it launched had no window
+    # holding it, so neither the next switch nor the exit ended it.
+    import setup_ollama
+    original_selector = setup_ollama.run_model_selector
+    with tempfile.TemporaryDirectory() as listed_dir:
+        listed_file = Path(listed_dir) / "config.json"
+
+        def launch_from_the_list(config_file=None, **_kwargs):
+            config.save({"language": "en", "default_profile": "kaggle-new",
+                         "profiles": {"kaggle-new": {"model": "listed-model"}},
+                         "kaggle": {"kernels": [{"slug": "me/new", "holders": [],
+                                                 "profile": "kaggle-new"}]}},
+                        config_file)
+            return 0
+
+        listed = app.IsaacCLI("m", listed_dir, 4, config_file=listed_file)
+        listed.announce_model_change = lambda: None
+        try:
+            setup_ollama.run_model_selector = launch_from_the_list
+            stopped_kernels.clear()
+            with redirect_stdout(io.StringIO()):
+                listed.select_model()
+            check(listed.kaggle_profile == "kaggle-new" and config.load(listed_file)
+                  ["kaggle"]["kernels"][0]["holders"] == [os.getpid()],
+                  "a kernel launched from the model list is held by this window")
+            listed.apply_profile({"model": "back-to-local"}, name="local")
+            check(stopped_kernels == ["kaggle-new"],
+                  f"and changing model ends it (stopped {stopped_kernels})")
+        finally:
+            setup_ollama.run_model_selector = original_selector
 finally:
     cli_kaggle.stop_profile_session = original_stop_session
 

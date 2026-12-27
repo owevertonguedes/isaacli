@@ -251,15 +251,6 @@ class CommandsMixin:
                     return True
                 if item:
                     self.apply_profile(item, name=name)
-                    # A kernel started from inside the session is this run's to
-                    # end, exactly like one opened from the command line.
-                    import cli_kaggle
-
-                    # Holding it is what makes this window one of its users
-                    # rather than its owner: another window may be talking to
-                    # the same kernel, and the last one out is what ends it.
-                    if cli_kaggle.hold_profile_session(name, self.config_file):
-                        self.kaggle_profile = name
                     self._log("meta", event=cmd[1:], profile=name,
                               model=self.model, thinking=self.thinking)
                     self.redraw_session(
