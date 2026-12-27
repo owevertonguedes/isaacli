@@ -23,6 +23,8 @@ ANSI = {
     "warn": "\033[1;33m",
     "bad": "\033[1;31m",
     "dim": "\033[2m",
+    "added": "\033[32m",
+    "removed": "\033[31m",
     "bold": "\033[1m",
     "reset": "\033[0m",
     # Match argparse's own Python 3.13+ --help colours (captured from a real
@@ -280,8 +282,8 @@ def _format_markdown_terminal(text, colors=None, width=None, first_offset=0):
     def laid_out(prefix, prefix_width, content, indent):
         """One rendered block: its prefix, then the content wrapped by word.
 
-        `pending_offset` is what the caller already printed on this line (the
-        "isaac:" label), and it only counts against the very first line.
+        `pending_offset` is what the caller already printed on this line (a
+        label), and it only counts against the very first line.
         """
         nonlocal pending_offset
         pieces = _wrap_ansi(content, width, subsequent_indent=indent,

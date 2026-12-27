@@ -35,6 +35,7 @@ os.environ["XDG_DATA_HOME"] = str(root / "data-home")
 
 import agent
 import cli as app
+import cli_actions
 import cli_commands
 import cli_kaggle
 import cli_ollama
@@ -509,28 +510,28 @@ report = {{"num_ctx": 32768, "used": 26000, "measured": 24000,
 screen = app.IsaacCLI.__new__(app.IsaacCLI)
 app.IsaacCLI._context_pressure(screen, report)
 """
-def _drive_context_screen(keys):
+def _drive_context_screen(keys, child_code=context_child, ready=b"Compact now"):
     """Draw the offer on a real pseudo-terminal, type `keys`, return the screen."""
     drawn = b""
     master_fd, slave_fd = pty.openpty()
     try:
         child = subprocess.Popen(
-            [sys.executable, "-c", context_child],
+            [sys.executable, "-c", child_code],
             stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, close_fds=True)
         os.close(slave_fd)
         slave_fd = None
         typed = False
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and child.poll() is None:
-            ready, _, _ = select.select([master_fd], [], [], 0.2)
-            if ready:
+            readable, _, _ = select.select([master_fd], [], [], 0.2)
+            if readable:
                 try:
                     drawn += os.read(master_fd, 4096)
                 except OSError:
                     break
             # Type only once the menu is on screen: tty.setraw flushes whatever
             # arrived before it, so a key sent too early is a key thrown away.
-            if not typed and b"Compact now" in drawn:
+            if not typed and ready in drawn:
                 typed = True
                 os.write(master_fd, keys)
         # Waiting, not polling. The read above ends with OSError the moment the
@@ -550,8 +551,8 @@ def _drive_context_screen(keys):
             child.wait(timeout=5)
         drain = time.monotonic() + 1
         while time.monotonic() < drain:
-            ready, _, _ = select.select([master_fd], [], [], 0.1)
-            if not ready:
+            readable, _, _ = select.select([master_fd], [], [], 0.1)
+            if not readable:
                 break
             try:
                 chunk = os.read(master_fd, 4096)
@@ -949,6 +950,86 @@ check(app._destructive_command("cat notes.txt && rm -rf .")
       and not app._destructive_command("grep 'a; rm b' notes.txt"),
       "a destructive command is recognised anywhere in the line, and not inside quotes")
 
+# --- one line per action, the rest on request ---------------------------------------
+
+drawn = app.IsaacCLI("m", ".", 4, autostart_ollama=False)
+
+
+def act(name, data, result):
+    with redirect_stdout(io.StringIO()) as shown:
+        drawn._begin_action(name, data)
+        drawn._finish_action(name, data, result)
+    return shown.getvalue()
+
+
+edited = Path(tempfile.mkdtemp())
+(edited / "a.py").write_text("".join(f"line {n}\n" for n in range(1, 30)) + "-- end\n")
+original_sandbox = tools.SANDBOX_ROOT
+tools.SANDBOX_ROOT = edited
+try:
+    changed = tools.execute("replace_text", {
+        "path": "a.py", "old_text": "line 3\n", "new_text": "line three\nand more\n"})
+    dashes = tools.execute("replace_text", {
+        "path": "a.py", "old_text": "-- end", "new_text": "++ end"})
+    created = tools.execute("write_file", {"path": "new.py", "content": "x = 1\n"})
+finally:
+    tools.SANDBOX_ROOT = original_sandbox
+shown = act("replace_text", {"path": "a.py"}, changed)
+check("● Edit a.py +2 -1\n" in shown and "   3 - line 3\n" in shown
+      and "   3 + line three\n" in shown and "   4 + and more\n" in shown
+      and "   5   line 4\n" in shown,
+      "an edit is shown as numbered removed and added lines")
+check(not any(word in shown for word in ("CHANGE EVIDENCE", "State:", "+++ b/", "@@")),
+      "what an edit reports to the model stays off the screen")
+check(cli_actions.edit_rows(dashes)[-2:] == [
+          ("  31 - -- end", "removed"), ("  31 + ++ end", "added")],
+      "a changed line that starts with dashes is not taken for the diff's own heading")
+check("● Write new.py +1 -0\n" in act("write_file", {"path": "new.py"}, created),
+      "a new file is shown the same way")
+check("ERROR: disk full" in act("write_file", {"path": "x"}, "ERROR: disk full"),
+      "an edit that failed says why")
+
+many = "$ seq 90\n" + "\n".join(str(n) for n in range(1, 91)) + "\n(exit code: {})"
+passed, broke = (act("run_command", {"cmd": "seq 90"}, many.format(code)) for code in (0, 2))
+check("\n    2\n" in passed and "\n    90\n" not in passed and "+62 lines" in passed,
+      "a long output shows its start and how many lines are folded")
+check("exit code 2" in broke and "\n    90\n" in broke and "\n    2\n" not in broke,
+      "a failure shows its end, which is where the cause is")
+noted = act("run_command", {"cmd": "ls"},
+            many.format(0).replace("seq 90", "ls") + "\nNOTE: no memory ceiling")
+check("NOTE: no memory ceiling" in noted,
+      "a missing containment layer is never among the folded lines")
+check("\\x1b[2K" in act("run_command", {"cmd": "ls \x1b[2K"}, "(exit code: 0)"),
+      "a control character in a command is shown, not obeyed and not hidden")
+with redirect_stdout(io.StringIO()) as out:
+    drawn.unfold_last_turn()
+check("\n90\n" in out.getvalue() and "#1 Edit a.py" in out.getvalue(),
+      "everything folded can be opened again")
+
+# What a real terminal gets: rows are redrawn in place, and the approval question
+# leaves with its answer. A captured buffer never sees any of it.
+screen_child = f"""
+import sys
+sys.path.insert(0, {str(HERE.parent / "tool_harness")!r})
+import cli, execution
+from cli_i18n import set_language
+set_language("en")
+execution.run_command = lambda cmd, authorized=False: f"$ {{cmd}}\\ndone\\n(exit code: 0)"
+c = cli.IsaacCLI("m", ".", 4, autostart_ollama=False)
+c._thinking("a long thought"); c._show_working()
+result = c._tool_before("run_command", {{"cmd": "touch x " + "y" * 200}})
+c._tool_after("run_command", {{"cmd": "touch x"}}, result, "native")
+"""
+answered, drawn_screen = _drive_context_screen(b"\r", screen_child, b"Deny")
+check(answered and "a long thought" not in drawn_screen and "✻ Thought" in re.sub(r"\033\[[0-9;]*m", "", drawn_screen),
+      "a thought is one line on the terminal")
+check("y" * 200 in re.sub(r"[\r\n]", "", drawn_screen),
+      "a command too long for its row is shown whole before it is approved")
+check(re.search(r"\033\[\d+A\r\033\[J", drawn_screen)
+      and "Permission" not in drawn_screen.rsplit("\033[J", 1)[-1]
+      and "└ " in drawn_screen.rsplit("\033[J", 1)[-1],
+      "the answered question gives its rows back to what the command returned")
+
 issue_url = "https://github.com/aws-cloudformation/cloudformation-validate/issues/246"
 check(tools._normalize_web_url(issue_url) ==
       "https://api.github.com/repos/aws-cloudformation/cloudformation-validate/issues/246",
@@ -1058,7 +1139,7 @@ with redirect_stdout(out):
     cli._token("Hello")
     cli._clear_working()
 check(out.getvalue().startswith("\n" + EN.t("cli.working.waiting")[:8])
-      and "\r\033[2Kisaac: Hello" in out.getvalue(),
+      and "\r\033[2K● Hello" in out.getvalue(),
       "the working indicator is transient and leaves a break before the answer")
 
 panel = cli_presentation._welcome_lines(
@@ -1774,9 +1855,9 @@ try:
 finally:
     builtins.input = original_input
     cli.ensure_ollama = original_ollama
-check("[read_file] →" in out.getvalue() and "[read_file] ← content" in out.getvalue()
-      and EN.t("cli.permission.decision.once") in out.getvalue(),
-      "the REPL redraws executed actions in the resumed history")
+check("● Read a.txt · 1 line" in out.getvalue() and "✻ Thought\n● The file" in out.getvalue()
+      and "└" not in out.getvalue(),
+      "the REPL redraws executed actions in the resumed history, folded as they were")
 cli.resume_transcript = []
 try:
     app._load_session("../../etc/passwd")

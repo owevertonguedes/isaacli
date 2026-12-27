@@ -23,6 +23,7 @@ import local_models
 import terminal_ui
 import workspace_instructions
 from cli_i18n import t
+from cli_actions import COMMAND_TOOLS, _arguments, action_title
 from cli_presentation import _color, _format_markdown_terminal, say
 
 HERE = Path(__file__).resolve().parent
@@ -270,6 +271,8 @@ class SessionsMixin:
         self.turns = 0
         self.failures = 0
         self.commands = []
+        self._reset_actions()
+        self._feedback_reminded = False
         self.total_usage = {"prompt_eval_count": 0, "eval_count": 0,
                             "total_duration": 0, "eval_duration": 0}
         self.last_answer = ""
@@ -319,17 +322,15 @@ class SessionsMixin:
             if role == "user":
                 lines.extend(["", f"❯ {content}"])
             elif role == "assistant":
-                lines.extend(["", f"isaac: {content}"])
+                lines.extend(["", f"● {content}"])
             elif role == "thinking":
                 lines.extend(["", t("cli.history.thinking", text=content)])
             elif role == "tool_start":
                 name = content.get("name") or "unknown"
-                if name == "run_command":
-                    cmd = content.get("cmd") or (content.get("args") or {}).get("cmd", "")
-                    lines.extend(["", f"$ {cmd}"])
-                else:
-                    args = json.dumps(content.get("args") or {}, ensure_ascii=False)
-                    lines.extend(["", f"[{name}] → {args}"])
+                data = _arguments(content.get("args"))
+                if name in COMMAND_TOOLS and not data:
+                    data = {"cmd": content.get("cmd")}
+                lines.extend(["", f"● {action_title(name, data)}"])
             elif role == "permission":
                 lines.append(t("cli.history.permission",
                                decision=content.get("decision") or t("cli.history.unknown")))

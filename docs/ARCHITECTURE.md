@@ -51,6 +51,7 @@ worked on.
 | --- | --- | --- |
 | `tool_harness/cli.py` | arguments, REPL, `/` commands, sessions, presentation, permissions and the Ollama lifecycle | The largest coupling point, and the first target for a responsibility inventory. |
 | `tool_harness/pydeps.py` | installs the library behind the `/` menu into isaacli's data directory when the running Python lacks it | Pure-Python packages only: the directory is shared by every Python version. |
+| `tool_harness/cli_actions.py` | how the agent's work looks in the conversation: one line per action, edits in red and green, the rest folded | Folding is presentation only: the model and the session file get everything, a `NOTE:` of the harness is never folded, and a command is shown whole before it is approved. |
 | `tool_harness/terminal_ui.py` | alternate screen, menus, busy prompt | Must not enable mouse reporting: that breaks the terminal's native selection and copy. |
 | `tool_harness/setup_ollama.py` | shared engine selection, local setup, local models, context, reasoning and OpenAI-compatible API | Kaggle entries delegate to `cli_kaggle.run_kaggle`; context must not create `16k`/`32k` Ollama copies. |
 | `tool_harness/agent.py` | Ollama/API calls, streaming, normalisation and the tool loop | Ollama uses `/api/chat`; remote APIs use `/chat/completions`. |

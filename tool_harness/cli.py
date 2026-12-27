@@ -31,6 +31,7 @@ import pydeps
 pydeps.activate()
 
 try:
+    from prompt_toolkit.application import run_in_terminal
     from prompt_toolkit.formatted_text import FormattedText
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.shortcuts import CompleteStyle, PromptSession
@@ -53,9 +54,13 @@ from cli_i18n import set_language, t
 from cli_permissions import (
     _command_rule, _destructive_command, _safe_read_command,
 )
+from cli_actions import (
+    COMMAND_TOOLS, ActionsMixin, _arguments, _exit_code, _title_room,
+    action_title,
+)
 from cli_presentation import (
     APP_VERSION, _color, _colored_prompt, _format_markdown_terminal,
-    _print_welcome, _terminal_safe_text, say, wrap_text,
+    _print_welcome, _terminal_columns, _terminal_safe_text, say, wrap_text,
 )
 from cli_sessions import (
     SessionsMixin, _build_history, _load_session,
@@ -83,9 +88,6 @@ from installation import (
     uninstall_managed_llamacpp as _uninstall_managed_llamacpp,
     uninstall_official_ollama as _uninstall_official_ollama,
 )
-
-MAX_PREVIEW_CHARS = 1800
-MAX_PREVIEW_LINES = 28
 
 
 def _announce_rate_limit(seconds, attempt):
@@ -147,10 +149,6 @@ _MUTATION_REQUEST = re.compile(
 )
 
 
-# The confined command, and the one that is a real shell inside the machine.
-COMMAND_TOOLS = {"run_command", "shell"}
-
-
 def _asks_for_mutation(request):
     return bool(_MUTATION_REQUEST.search(request))
 
@@ -174,27 +172,10 @@ def _changing_tool_succeeded(name, _args, result):
         result.startswith("OK:"))
 
 
-def _exit_code(result):
-    m = re.search(r"\(exit code: (-?\d+)\)(?:\nNOTE: .*)*$", result.strip())
-    return int(m.group(1)) if m else None
-
-
-def _preview(text):
-    lines = text.splitlines()
-    cut_lines = len(lines) > MAX_PREVIEW_LINES
-    if cut_lines:
-        lines = lines[:MAX_PREVIEW_LINES]
-    out = "\n".join(lines)
-    cut_chars = len(out) > MAX_PREVIEW_CHARS
-    if cut_chars:
-        out = out[:MAX_PREVIEW_CHARS].rstrip()
-    return out, cut_lines or cut_chars
-
-
 _PROMPT_SESSION = None
 
 
-def _prompt_session():
+def _prompt_session(unfold):
     global _PROMPT_SESSION
     if _PROMPT_SESSION is None:
         keys = KeyBindings()
@@ -206,6 +187,10 @@ def _prompt_session():
         @keys.add("escape", "enter")
         def _line_break(event):
             event.current_buffer.insert_text("\n")
+
+        @keys.add("c-o")
+        def _unfold(_event):
+            run_in_terminal(unfold)
 
         _PROMPT_SESSION = PromptSession(
             completer=_CommandCompleter(),
@@ -227,10 +212,10 @@ def _prompt_session():
     return _PROMPT_SESSION
 
 
-def _read_input():
+def _read_input(unfold):
     if PromptSession is not None and terminal_ui.interactive():
         prompt = FormattedText([("ansibrightcyan bold", "❯ ")])
-        return _prompt_session().prompt(prompt)
+        return _prompt_session(unfold).prompt(prompt)
     return input(_colored_prompt("❯ "))
 
 
@@ -239,7 +224,7 @@ def _read_input():
 _WINDOW_UNSET = object()
 
 
-class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
+class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
                ProvidersMixin):
     def __init__(self, model, workspace, max_steps, autostart_ollama=True,
                  thinking=None, num_ctx=None, config_file=None, provider=None,
@@ -303,6 +288,12 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         self._first_token_at = None
         self._stream_started = False
         self._output_block = False
+        self._at_prompt = False
+        self._can_unfold_by_key = PromptSession is not None
+        self._scope_noted = False
+        self._thought_since = None
+        self._feedback_reminded = False
+        self._reset_actions()
         self.resume_transcript = []
         self.workspace_instructions = None
         self._pending_workspace_instruction_warning = ""
@@ -448,25 +439,37 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
     def _thinking(self, chunk):
         if not chunk:
             return
+        if not self._thought_buffer:
+            self._thought_since = time.monotonic()
         self._thought_buffer.append(chunk)
-        if not self.show_thinking:
+        # On a terminal the live status line carries the end of the thought.
+        if not self.show_thinking or sys.stdout.isatty():
             return
         if self._working_visible:
             print("\r\033[2K", end="", flush=True)
             self._working_visible = False
-        print(_color(_terminal_safe_text(chunk), "dim"), end="", flush=True)
+        print(_terminal_safe_text(chunk), end="", flush=True)
         self._thinking_printed = True
 
     def _close_thinking(self):
-        """End the printed reasoning on its own line and keep its text."""
+        """End the reasoning on its own line and keep its text."""
         if self._thinking_printed:
             print(flush=True)
             self._thinking_printed = False
-        if self._thought_buffer:
-            self._log("thinking", content="".join(self._thought_buffer))
-            self._thought_buffer = []
+            self._output_block = True
+        if not self._thought_buffer:
+            return
+        text = "".join(self._thought_buffer)
+        self._thought_buffer = []
+        self._log("thinking", content=text)
+        if self.show_thinking and sys.stdout.isatty() and text.strip():
+            if self._working_visible:
+                print("\r\033[2K", end="", flush=True)
+                self._working_visible = False
+            self._print_thought(text, time.monotonic() - self._thought_since)
 
     def _show_working(self):
+        self._end_action_line()
         self._close_thinking()
         continuing = self._working_visible
         if continuing:
@@ -497,20 +500,13 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         if self._working_visible:
             print("\r\033[2K", end="", flush=True)
             self._working_visible = False
-        # The label sits on the same line as the first words, so the wrapping
-        # has to know those columns are already spent.
-        offset = 0
-        if self._assistant_label_pending:
-            print(_color("isaac:", "assistant"), end=" ", flush=True)
-            self._assistant_label_pending = False
-            offset = len("isaac: ")
-        print(_format_markdown_terminal(text, first_offset=offset),
-              end="", flush=True)
+        self._print_answer(text, label=self._assistant_label_pending)
+        self._assistant_label_pending = False
         self._stream_started = True
-        self._output_block = True
         return True
 
     def _clear_working(self):
+        self._end_action_line()
         if self._flush_tokens():
             return
         if self._working_visible:
@@ -519,10 +515,15 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
 
     def _print_rate(self, elapsed):
         rate = max(self._generation_chunks - 1, 1) / elapsed
-        print(
-            "\r\033[2K" + _color(t("cli.working.rate", rate=units.tps(rate)), "dim"),
-            end="", flush=True,
-        )
+        line = t("cli.working.rate", rate=units.tps(rate))
+        room = _terminal_columns() - len(line) - 4
+        if self.show_thinking and sys.stdout.isatty() and room > 0:
+            # The last pieces hold at least `room` characters in any real stream,
+            # and joining only those keeps a long thought cheap to redraw.
+            tail = " ".join(_terminal_safe_text(
+                "".join(self._thought_buffer[-room:])).split())
+            line += f" · {tail[-room:]}" if tail else ""
+        print("\r\033[2K" + _color(line, "dim"), end="", flush=True)
 
     def _token(self, chunk):
         if not chunk:
@@ -556,22 +557,13 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
 
     def _tool_before(self, name, args):
         self._clear_working()
-        if self._output_block:
-            print()
-        try:
-            data = json.loads(args) if isinstance(args, str) else (args or {})
-        except json.JSONDecodeError:
-            data = {}
+        data = _arguments(args)
+        self._begin_action(name, data)
         if name in COMMAND_TOOLS:
             cmd = data.get("cmd", args)
-            print(_color(f"$ {cmd}", "tool"), flush=True)
-            self._output_block = True
             self._log("tool_start", name=name, cmd=cmd)
             # The machine is what contains `shell`, so it is not asked about.
             return self._approve_and_run(cmd) if name == "run_command" else None
-        summary = json.dumps(data, ensure_ascii=False) if data else str(args)
-        print(_color(f"[{name}] → {summary[:180]}", "tool"), flush=True)
-        self._output_block = True
         self._log("tool_start", name=name, args=data or args)
         return None
 
@@ -604,10 +596,21 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         if saved or automatic:
             return execution.run_command(cmd, authorized=saved)
 
-        say(_color(t("cli.permission.required"), "warn"))
-        say(t("cli.permission.scope_note"))
+        def hanging(key, style):
+            return "  " + wrap_text(_color(t(key), style),
+                                    _terminal_columns() - 2).replace("\n", "\n  ")
+
+        question = [hanging("cli.permission.required", "warn")]
+        title = action_title("run_command", {"cmd": cmd})
+        if "\n" in title or len(title) > _title_room():
+            # The action's own row is cut to fit. What is approved never is.
+            question.append(title)
+        if not self._scope_noted:
+            question.append(hanging("cli.permission.scope_note", "dim"))
+            self._scope_noted = True
         if _destructive_command(cmd):
-            say(_color(t("cli.permission.dangerous"), "bad"))
+            question.append(hanging("cli.permission.dangerous", "bad"))
+        question_rows = self._open_question(question)
         # Whether a human was actually asked. Only the two escapes below can
         # make it false, and it is what separates a refusal from an absence.
         asked = True
@@ -621,8 +624,9 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
                 ],
                 shortcuts={"w": 1, "g": 2, "n": 3}, input_fn=input, initial=0,
                 prompt=t("cli.permission.prompt"),
-                chosen_label=t("cli.permission.chosen", option="{option}"),
+                chosen_label="",
             )
+            self._erase_question(question_rows)
         except EOFError:
             # There is no terminal to ask on, so nobody was asked. Refusing is
             # still right, and it used to be reported as "DENIED BY USER",
@@ -634,12 +638,12 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             # decides what the reader does next, so the two are told apart.
             asked = False
             index = 3
-            print()
+            self._end_action_line()
         except KeyboardInterrupt:
             # Ctrl+C at the prompt IS the user, answering.
             asked = True
             index = 3
-            print()
+            self._end_action_line()
         if index == 3:
             if not asked:
                 self._log("permission", cmd=cmd, rule=rule,
@@ -669,54 +673,35 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
                 say(t("cli.config.error", error=e))
         decision = {0: "once", 1: "workspace", 2: "global"}[index]
         self._log("permission", cmd=cmd, rule=rule, decision=decision)
+        self._note_decision(decision)
+        if self._open_action is None or not sys.stdout.isatty():
+            return execution.run_command(cmd, authorized=True)
+        # The question took the action's row with it: back while the command runs.
+        print(self._action_line(self._open_action, "dim"), end="", flush=True)
         return execution.run_command(cmd, authorized=True)
 
+    def _note_decision(self, decision):
+        """Say what a standing permission was. A single "yes" was just typed."""
+        text = {"workspace": t("cli.permission.decision.workspace"),
+                "global": t("cli.permission.decision.global")}.get(decision)
+        if text:
+            self._action_note = t("cli.permission.label", decision=text)
+
     def _tool_after(self, name, args, result, via):
-        if name in COMMAND_TOOLS:
-            try:
-                data = json.loads(args) if isinstance(args, str) else (args or {})
-            except json.JSONDecodeError:
-                data = {}
-            cmd = data.get("cmd", args)
-            code = _exit_code(result)
-            item = {
-                "id": len(self.commands) + 1,
-                "cmd": cmd,
-                "code": code,
-                "result": result,
-                "denied": "DENIED BY USER:" in result,
-            }
-            self.commands.append(item)
-            if code is not None and code != 0 and not item["denied"]:
-                self.failures += 1
-            if item["denied"]:
-                status, color = t("cli.command.denied"), "warn"
-            elif code == 0:
-                status, color = t("cli.command.ok"), "tool"
-            else:
-                status = (t("cli.command.failed", code=code) if code is not None
-                          else t("cli.command.no_code"))
-                color = "bad"
-            say(_color(t("cli.command.status", id=item["id"], status=status), color),
-                flush=True)
-            text, truncated = _preview(result)
-            print(text, flush=True)
-            if truncated:
-                say(_color(t("cli.command.truncated", id=item["id"]), "dim"), flush=True)
-            # `via` says how the call was obtained (native tool_call, or the
-            # schema-constrained correction). It stays out of the screen on
-            # purpose and lives in the log, which is where the question "which
-            # tools does this model actually pick" gets answered later.
-            self._log("tool_result", name=name, cmd=cmd, code=code, result=result,
-                      via=via)
-        else:
-            text, truncated = _preview(result)
-            print(_color(f"[{name}] ← {text}", "tool"), flush=True)
-            if truncated:
-                say(_color(t("cli.command.truncated_log"), "dim"), flush=True)
+        data = _arguments(args)
+        code, denied = self._finish_action(name, data, result)
+        # `via` says how the call was obtained (native tool_call, or the
+        # schema-constrained correction). It stays out of the screen on
+        # purpose and lives in the log, which is where the question "which
+        # tools does this model actually pick" gets answered later.
+        if name not in COMMAND_TOOLS:
             self._log("tool_result", name=name, result=result, via=via)
-        self._output_block = True
-        self._assistant_label_pending = True
+            return
+        cmd = data.get("cmd", args)
+        self.commands.append({"cmd": cmd, "code": code, "denied": denied})
+        if code is not None and code != 0 and not denied:
+            self.failures += 1
+        self._log("tool_result", name=name, cmd=cmd, code=code, result=result, via=via)
 
     def ask(self, request):
         self._show_workspace_instruction_warning()
@@ -749,6 +734,8 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
                 for message in self.history:
                     message.pop("_image", None)
         commands_before = len(self.commands)
+        self._turn_actions = len(self.actions)
+        self._last_action = None
         self._turn_start = time.monotonic()
         try:
             with terminal_ui.busy_input():
@@ -820,8 +807,6 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         for key in self.total_usage:
             self.total_usage[key] += int(usage.get(key) or 0)
         self.turns += 1
-        if final and not final.endswith("\n"):
-            print()
         if (r or {}).get("thinking_adjusted") and self.thinking not in (None, False):
             self.thinking = None
             persisted = self._persist_adjusted_thinking()
@@ -898,62 +883,50 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
             say(_color(t("cli.history.resumed"), "dim"))
             if omitted:
                 say(_color(t("cli.history.resumed_omitted", count=omitted), "dim"))
-            for role, content in items:
-                if role == "thinking":
-                    text = content if len(content) <= 2000 else content[:2000] + "…"
-                    print("\n" + _color(_terminal_safe_text(text), "dim"))
-                elif role in ("user", "assistant"):
-                    text = content if len(content) <= 2000 else content[:2000] + "…"
-                    label = "❯" if role == "user" else "isaac:"
-                    color = "prompt" if role == "user" else "assistant"
-                    visible = (_format_markdown_terminal(text)
-                               if role == "assistant" else _terminal_safe_text(text))
-                    print("\n" + _color(label, color), visible)
-                elif role == "tool_start":
-                    name = content.get("name") or "unknown"
-                    if name == "run_command":
-                        cmd = content.get("cmd") or (content.get("args") or {}).get("cmd", "")
-                        print("\n" + _color(f"$ {cmd}", "tool"))
-                    else:
-                        args = json.dumps(content.get("args") or {}, ensure_ascii=False)
-                        print("\n" + _color(f"[{name}] → {args[:500]}", "tool"))
-                elif role == "permission":
-                    decisions = {
-                        "once": t("cli.permission.decision.once"),
-                        "workspace": t("cli.permission.decision.workspace"),
-                        "global": t("cli.permission.decision.global"),
-                        "denied": t("cli.permission.decision.denied"),
-                        # values recorded before the rename
-                        "uma_vez": t("cli.permission.decision.once"),
-                        "recusado": t("cli.permission.decision.denied"),
-                    }
-                    decision = decisions.get(content.get("decision"),
-                                             content.get("decision")
-                                             or t("cli.history.unknown"))
-                    say(_color(t("cli.permission.label", decision=decision), "dim"))
-                elif role == "tool_result":
-                    name = content.get("name") or "unknown"
-                    result = content.get("result") or ""
-                    text = result if len(result) <= 2000 else result[:2000] + "…"
-                    if name == "run_command":
-                        code = content.get("code")
-                        status = (t("cli.command.ok") if code == 0
-                                  else t("cli.command.exit_code", code=code))
-                        say(_color(t("cli.history.command_status", status=status), "tool"))
-                        print(text)
-                    else:
-                        print(_color(f"[{name}] ← {text}", "tool"))
-            say("\n" + _color(t("cli.history.resumed_end"), "dim") + "\n")
+            self._replay(items)
+            print()
+
+    def _replay(self, items):
+        """Draw saved events exactly as they were drawn when they happened."""
+        name, data = "unknown", {}
+        self._output_block = True
+        for role, content in items:
+            if role in ("user", "assistant"):
+                self._end_action_line()
+                if role == "user":
+                    print("\n" + _color("❯", "prompt"), _terminal_safe_text(content))
+                    self._output_block = True
+                    self._last_action = None
+                else:
+                    self._print_answer(content)
+            elif role == "thinking":
+                if self.show_thinking and content.strip():
+                    self._print_thought(content)
+            elif role == "tool_start":
+                name = content.get("name") or "unknown"
+                data = _arguments(content.get("args"))
+                if name in COMMAND_TOOLS and not data:
+                    data = {"cmd": content.get("cmd")}
+                self._begin_action(name, data)
+            elif role == "permission":
+                self._note_decision(content.get("decision"))
+            elif role == "tool_result":
+                if content.get("name") != name:
+                    name, data = content.get("name") or "unknown", {}
+                self._finish_action(name, data, content.get("result") or "")
+                name, data = "unknown", {}
+        self._end_action_line()
 
     def _repl_screen(self):
         # From before the Ollama autostart until the final draw, stdin stays with
         # no echo and is flushed when the first prompt opens. That closes the race
         # with keys typed while the application is still loading.
+        self._at_prompt = True
         with terminal_ui.busy_input():
             self._initialize_repl()
         while True:
             try:
-                text = _read_input().strip()
+                text = _read_input(self.unfold_last_turn).strip()
             except EOFError:
                 print()
                 self._log("meta", event="eof")

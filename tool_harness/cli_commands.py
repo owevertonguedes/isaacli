@@ -378,25 +378,6 @@ class CommandsMixin:
         say(t("cli.tools.terminal", names=", ".join(sorted(execution.ALLOWED))))
         say(t("cli.tools.git", names=", ".join(sorted(execution.GIT_ALLOWED))))
 
-    def show_command(self, which):
-        if not self.commands:
-            say(t("cli.show.none"))
-            return
-        if which == "last":
-            item = self.commands[-1]
-        else:
-            try:
-                number = int(which)
-            except ValueError:
-                say(t("cli.show.usage"))
-                return
-            item = next((c for c in self.commands if c["id"] == number), None)
-            if item is None:
-                say(t("cli.show.missing", number=number))
-                return
-        say(_color(t("cli.show.full", id=item["id"], cmd=item["cmd"]), "tool"))
-        print(item["result"])
-
     def feedback_help(self):
         say(t("cli.feedback.body",
               feedback=self.feedback_path, session=self.session_path))
@@ -441,9 +422,7 @@ class CommandsMixin:
         say(t("cli.feedback.saved", score=score, path=self.feedback_path))
 
     def feedback_reminder(self, had_command):
-        if self.turns == 0:
+        if self._feedback_reminded or not had_command:
             return
-        if not had_command and self.turns % 3 != 0:
-            return
-        print()
+        self._feedback_reminded = True
         say(_color(t("cli.feedback.reminder"), "dim"))

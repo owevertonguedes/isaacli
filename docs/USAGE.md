@@ -231,7 +231,7 @@ BASE_MODEL=granite4:micro NUM_CTX=16384 ./scripts/build-model.sh
 | `/tools` | which tools and terminal binaries are allowed |
 | `/sessions` | saved CLI sessions |
 | `/history` | this session's full conversation |
-| `/show [n\|last]` | expand the full output of a collapsed command |
+| `/show [n\|last]` | show one action in full: a command's output, an edit, a file that was read, a thought |
 | `/log` | path of this session's JSONL file |
 | `/feedback` | how to rate the session or task |
 | `/good`, `/bad`, `/score 0-10` | rate the last task |
@@ -379,10 +379,16 @@ text selection. The alternate screen is used by full-screen menus only, never by
 the REPL: it has no scrollback, and terminals translate the wheel into arrow keys
 while it is active.
 
+Each thing the agent does is one line: what it read, the command it ran, the file
+it edited with removed lines in red and added ones in green. Long results are
+folded, with the number of lines left out. `Ctrl+O` at the prompt opens
+everything the last request did, in full, on a screen that `q` closes; `/show 3`
+prints one action. Nothing is lost by folding: the session file has it all.
+
 While a response streams, one transient line reports approximate live
-tokens/second, including hidden thinking emitted by Ollama. The reasoning text
-itself stays hidden, unless a model puts its entire answer there and leaves the
-visible response empty, in which case the text is recovered rather than lost.
+tokens/second and the end of what the model is thinking. Each thought then stays
+as one line. When a model puts its entire answer there and leaves the visible
+response empty, the text is recovered rather than lost.
 After each response, Ollama's exact evaluation duration is used when available.
 
 Keys received while the agent is busy are discarded instead of leaking escape

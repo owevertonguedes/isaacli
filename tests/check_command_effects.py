@@ -515,8 +515,9 @@ teller._log("tool_result", result="total 0")
 # program's. Caught by this file failing on the answer while showing the
 # question, the command and its output.
 teller._log("assistant_final", content="there are no files in it")
-teller.commands.append({"id": 1, "cmd": "ls -la /tmp/probe-folder",
-                        "result": "total 0"})
+with redirect_stdout(io.StringIO()):
+    teller._finish_action("run_command", {"cmd": "ls -la /tmp/probe-folder"},
+                          "total 0\n(exit code: 0)")
 teller.last_answer = "there are no files in it"
 
 history_out = run("/history", cli=teller)
