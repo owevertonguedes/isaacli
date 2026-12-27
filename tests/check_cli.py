@@ -1247,7 +1247,8 @@ try:
           "a persisted rule authorizes an equivalent later call")
     # A rule or a read names a program. It does not speak for what one line
     # adds to it, so each of these asks, with every one of the rules saved.
-    for saved_rule in ("find", "ls", "git push"):
+    for saved_rule in ("find", "ls", "git push", "gh foo pr", "gh pr foo",
+                       "gh api repos/a/b", "gh pr view"):
         config.add_permission(permission_data, saved_rule)
     config.save(permission_data, cli.config_file)
     asked_about = []
@@ -1256,7 +1257,10 @@ try:
                  "rm a.txt; rm b.txt", "git push origin +main",
                  "git push origin :main", "git -C push reset --hard",
                  "git -C diff clean -fdx", "git --git-dir diff clean -f",
-                 "git -c core.pager=x status"):
+                 "git -c core.pager=x status",
+                 "gh --repo foo pr merge 1", "gh pr -R foo merge 1",
+                 "gh pr --repo view close 1",
+                 "gh api repos/a/b --method DELETE"):
         asked_about.clear()
         ran = len(exec_calls)
         cli._approve_and_run(line)
@@ -1265,7 +1269,8 @@ try:
     cli._approve_and_run("git -C repo status")
     check(exec_calls[-1] == ("git -C repo status", False),
           "a read in another folder is still a read, and runs without asking")
-    for line in ("find . -name x", "git push origin main"):
+    for line in ("find . -name x", "git push origin main",
+                 "gh pr view 1 --repo foo", "gh api repos/a/b"):
         asked_about.clear()
         cli._approve_and_run(line)
         check(not asked_about and exec_calls[-1] == (line, True),

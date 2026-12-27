@@ -7,7 +7,7 @@ behaviour change and belongs in its own commit, not this mechanical move.
 """
 import shlex
 
-from execution import git_subcommand
+from execution import gh_route, git_subcommand
 
 READ_ONLY_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep", "find"}
 READ_ONLY_GIT = {"status", "diff", "log", "show"}
@@ -39,9 +39,8 @@ def _command_rule(cmd):
     if parts[0] == "git" and len(parts) > 1:
         sub = git_subcommand(parts) or "*"
         return f"git {sub}"
-    if parts[0] == "gh" and len(parts) > 2:
-        route = [p for p in parts[1:] if not p.startswith("-")][:2]
-        return "gh " + " ".join(route)
+    if parts[0] == "gh" and len(parts) > 1:
+        return "gh " + " ".join(gh_route(parts) or "*")
     return parts[0]
 
 
@@ -52,8 +51,7 @@ def _safe_read_command(cmd):
     if parts[0] in READ_ONLY_COMMANDS:
         return True
     if parts[0] == "gh":
-        route = tuple(p for p in parts[1:] if not p.startswith("-"))[:2]
-        return route in READ_ONLY_GH
+        return gh_route(parts) in READ_ONLY_GH
     return (parts[0] == "git" and len(parts) > 1
             and git_subcommand(parts) in READ_ONLY_GIT)
 

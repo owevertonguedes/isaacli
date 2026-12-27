@@ -1034,7 +1034,13 @@ def review(cmd, authorized=False):
                 "BRANCH) is allowed.")
 
     if program == "gh" and not authorized:
-        route = tuple(p for p in parts[1:] if not p.startswith("-"))[:2]
+        route = gh_route(parts)
+        if route is None:
+            raise LineDenied(
+                "name the gh command first (e.g. gh pr view 1 --repo OWNER/REPO), "
+                "and send gh api with nothing but the address. Any other form "
+                "is asked about every time: the user can approve this line as "
+                "it is.")
         if route not in GH_ALLOWED:
             allowed = ", ".join(" ".join(item) for item in sorted(GH_ALLOWED))
             raise Denied(
@@ -1065,6 +1071,22 @@ def git_subcommand(parts):
         else:
             return None
     return rest[0] if rest else None
+
+
+def gh_route(parts):
+    """The two words that say what a gh line does, or None when they do not.
+
+    An option before them takes one of the two places: `gh pr -R foo view 1` and
+    `gh pr -R foo merge 1` both read as `gh pr foo`, and a rule saved for the
+    first let the second run. `gh api` names an address, and only its options
+    say whether the address is read or deleted.
+    """
+    route = tuple(parts[1:3])
+    if any(word.startswith("-") for word in route):
+        return None
+    if route[:1] == ("api",) and len(parts) > 3:
+        return None
+    return route
 
 
 def line_needs_approval(cmd):
