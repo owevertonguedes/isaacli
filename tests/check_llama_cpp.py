@@ -727,6 +727,20 @@ check(_bounded("-ngl", "99")["--cache-ram"] > _bounded()["--cache-ram"]
       "each leave a different amount")
 check(_bounded("-ngl", "0") == _bounded(devices="") != _bounded("-ngl", "99"),
       "a command that puts no layer on the card leaves them all in RAM")
+_blocks = {"token_embd.weight": 100 * _MIB, "output.weight": 100 * _MIB,
+           **{f"blk.{n}.ffn_up.weight": 1000 * _MIB for n in range(4)}}
+_devices = [
+    {"id": "Vulkan0", "name": "NVIDIA GeForce GTX 1650", "total_mb": 4096, "free_mb": 3900}]
+
+
+def _in_ram(layers):
+    return llama_cpp._weights_in_ram_mb(
+        ["/bin/llama-server", "-ngl", layers], _blocks, _devices,
+        [{"name": "NVIDIA GeForce GTX 1650"}])
+
+
+check([_in_ram(n) for n in ("0", "1", "2", "3", "99")] == [4200, 4100, 3100, 2100, 0],
+      f"-ngl N leaves in RAM the blocks it did not name ({[_in_ram(n) for n in '0123']})")
 _disk = ("--cache-disk", "/tmp/p", "--cache-disk-max-size", "2048")
 
 
@@ -1170,6 +1184,46 @@ finally:
 check(chosen is not None and chosen[2] is True and offered and offered[0]
       and chosen[0] == offered[0] < 262144,
       f"the context menu for a model larger than the card is capped, and marked partial ({offered}, {chosen})")
+# An integrated GPU reports this same RAM as its own. Adding the two offered a
+# context for memory the machine does not have.
+offered.clear()
+listed = llama_cpp.list_devices
+asked_of_run = []
+try:
+    hardware.ram_available_mb = lambda: 8000
+    model_discovery.local_vram = lambda: (0, 0)
+    setup_ollama._choose_context = (
+        lambda limit, _input, _tr: offered.append(limit) or limit)
+    setup_llamacpp._choose_cache_type = lambda *_a: "f16"
+    for shares, ram in ((False, 8000), (True, 8000), (False, 4000), (True, 3000)):
+        hardware.ram_available_mb = lambda _ram=ram: _ram
+        original_choose_context(
+            tr, lambda _prompt="": "", dict(ornith_9b, name="Ornith-1.5-9B"),
+            device_free_mb=4000, may_share_ram=shares)
+    setup_llamacpp.ensure_server = lambda *_a, **_k: ("/bin/llama-server", "user")
+    setup_llamacpp.choose_model = lambda *_a, **_k: {"name": "m"}
+    setup_llamacpp.choose_context = lambda *_a, **k: asked_of_run.append(k["may_share_ram"])
+    for name in ("Intel UHD 630", "NVIDIA GeForce GTX 1650"):
+        llama_cpp.list_devices = lambda *_a, _name=name, **_k: [
+            {"id": "Vulkan0", "name": _name, "total_mb": 4096, "free_mb": 4000}]
+        setup_llamacpp.choose_device = lambda *_a, **_k: "Vulkan0"
+        hardware_gpus, hardware.gpus = hardware.gpus, lambda: [
+            {"name": "NVIDIA GeForce GTX 1650"}]
+        try:
+            setup_llamacpp.run("en", lambda _p="": "", Path(tempfile.mkdtemp()) / "c.json", tr)
+        finally:
+            hardware.gpus = hardware_gpus
+finally:
+    (hardware.ram_available_mb, model_discovery.local_vram,
+     setup_ollama._choose_context, setup_llamacpp._choose_cache_type) = originals
+    llama_cpp.list_devices = listed
+    setup_llamacpp.ensure_server = original_ensure
+    setup_llamacpp.choose_model = original_choose_model
+    setup_llamacpp.choose_device = original_choose_device
+    setup_llamacpp.choose_context = original_choose_context
+check(offered[0] > offered[1] == offered[2] > 0 and not offered[3]
+      and asked_of_run == [True, False],
+      f"memory an integrated GPU borrows is counted once ({offered}, {asked_of_run})")
 asked_prompts = []
 original_support = llama_cpp.supports_prompt_cache
 original_select = setup_llamacpp._select

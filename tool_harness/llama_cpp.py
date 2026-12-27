@@ -668,6 +668,13 @@ def _weights_in_ram_mb(command, tensors, devices, gpus=None):
         return 0
     if layers == "0":
         return total // 2**20
+    if layers.isdecimal():
+        # The last ones go to the card, and the output layer counts as one.
+        first = len(blocks) + 1 - int(layers)
+        return sum(size for name, size in resident.items()
+                   if name.startswith("token_embd") or (
+                       name.startswith("blk.")
+                       and int(name.split(".")[1]) < first)) // 2**20
     free = sum(item["free_mb"] or item["total_mb"] for item in own)
     return max(0, total // 2**20
                - max(0, free - hardware.overhead_mb(len(own))))

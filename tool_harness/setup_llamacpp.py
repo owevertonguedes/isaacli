@@ -610,7 +610,7 @@ def _choose_cache_type(tr, input_fn, ceilings):
     return ["f16", "q8_0", None][index]
 
 
-def choose_context(tr, input_fn, model, device_free_mb=None):
+def choose_context(tr, input_fn, model, device_free_mb=None, may_share_ram=False):
     """Offer a context this machine can actually hold, and say what capped it.
 
     This is the number that stopped being a stranger's decision. The script
@@ -620,12 +620,18 @@ def choose_context(tr, input_fn, model, device_free_mb=None):
     Returns (context, cache_type, partial), or None if the user backed out at
     either step. `partial` means the weights exceed the card, and the server
     must be started without -ngl so llama.cpp splits the layers itself.
+
+    `may_share_ram` is for a card nothing confirms as having its own memory: what
+    an integrated GPU reports free is this same RAM, and adding the two would
+    count it twice. The larger of the two is what is certainly there.
     """
     from setup_ollama import _choose_context
 
     vram_mb, gpu_count = model_discovery.local_vram()
     overhead_mb = hardware.overhead_mb(gpu_count)
     ram_mb = hardware.ram_available_mb()
+    if may_share_ram:
+        ram_mb = max(0, ram_mb - (device_free_mb or 0))
     ceilings = {}
     reasons = {}
     for cache_type in llama_cpp.CACHE_TYPES:
@@ -754,13 +760,18 @@ def run(language, input_fn, config_file, tr, onboarding_task=None,
         release_fn()
     device = choose_device(tr, input_fn, executable)
     free_mb = None
+    may_share_ram = False
     try:
-        for item in llama_cpp.list_devices(executable):
+        devices = llama_cpp.list_devices(executable)
+        may_share_ram = bool(device) and (
+            device not in llama_cpp.dedicated_devices(devices))
+        for item in devices:
             if device and item["id"] == device:
                 free_mb = item.get("free_mb")
     except llama_cpp.InstallError:
         debug.swallowed("setup_llamacpp.run free memory")
-    chosen = choose_context(tr, input_fn, model, device_free_mb=free_mb)
+    chosen = choose_context(tr, input_fn, model, device_free_mb=free_mb,
+                            may_share_ram=may_share_ram)
     if chosen is None:
         return "__engine__"
     context, cache_type, partial = chosen
