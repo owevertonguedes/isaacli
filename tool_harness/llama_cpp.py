@@ -82,10 +82,10 @@ PCI_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel"}
 # are which build can address that vendor's hardware at all. Vulkan is the
 # vendor-neutral one and therefore the last resort that still uses the GPU.
 #
-# NVIDIA is the case worth naming. Upstream now publishes CUDA for Linux too, as
-# "cuda-12.8" next to a separate archive with the CUDA libraries, seen in b13672.
-# This installer takes one archive and matches the plain name, so on Linux an
-# NVIDIA card still gets Vulkan. The Kaggle kernel does use the CUDA pair.
+# On Linux all three get Vulkan today (b13733, 2026-12-27). CUDA is published as
+# "cuda-12.8" next to a separate archive with the CUDA libraries, SYCL as
+# "sycl-fp16" and "sycl-fp32", and ROCm for Windows only, while this installer
+# takes one archive and matches the plain name.
 VENDOR_BACKENDS = {
     "nvidia": ["cuda", "vulkan"],
     "amd": ["rocm", "vulkan"],
