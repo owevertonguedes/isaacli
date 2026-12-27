@@ -6,6 +6,7 @@ refuse to exist. No model is ever reached from here, and the only commands the
 shell tool is given are echo, sleep and head. The machine itself is libvirt's
 and is not started.
 """
+import hashlib
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import tempfile
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tool_harness"))
@@ -238,9 +240,9 @@ config.load_secret = lambda name, *a: f"secret of {name}"
 cli_vm._ssh = lambda *command: ["true"]
 cli_vm._checkout = lambda: b""
 subprocess.run = lambda command, **k: (
-    handed.append(k["input"]) or subprocess.CompletedProcess(command, 0, "", ""))
+    handed.append(k.get("input")) or subprocess.CompletedProcess(command, 0, "", ""))
 with redirect_stdout(io.StringIO()):
-    cli_vm.update()
+    cli_vm.update("seeing")
 subprocess.run = real_run
 config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout = real
 taken = json.loads(handed[-1])
@@ -323,6 +325,63 @@ answered = cli_vm._answers()() and cli_vm._answers()()
 cli_vm._run, cli_vm._guest = real_run_vm, real_guest
 check(answered and commands.count(("virsh", "start")) == 1,
       "a machine left off by its own reboot is turned on again, once")
+
+# A machine holds all its memory from the first second. Turned on with too little
+# left it froze this computer, so what is measured here is what libvirt is told.
+def turning_on(free, answer, wanted=12288):
+    told = []
+
+    def libvirt(*command, **_keywords):
+        told.append(" ".join(command[1:]))
+        text = f"Max memory:     {wanted * 1024} KiB\n" if command[1] == "dominfo" else "shut off\n"
+        return subprocess.CompletedProcess(command, 0, text, "")
+
+    with patch.object(cli_vm, "_run", libvirt), patch.object(cli_vm, "_wait"), \
+            patch.object(cli_vm.hardware, "ram_available_mb", lambda: free), \
+            patch("builtins.input", lambda _prompt: answer), \
+            redirect_stdout(io.StringIO()):
+        try:
+            started = cli_vm.start()
+        except RuntimeError as error:
+            started = str(error)
+    return started, [line for line in told if not line.startswith("dom")]
+
+
+check(turning_on(14000, "") == (True, ["start isaacli"]),
+      "a machine that fits is turned on with no question")
+started, told = turning_on(10800, "y")
+check(started is True and told.index("setmaxmem isaacli 9216M --config")
+      < told.index("start isaacli") < told.index("setmaxmem isaacli 12288M --config"),
+      f"one that does not fit takes less this once, and keeps its setting ({told})")
+for free, answer, what in ((10800, "", "without a yes"), (3000, "y", "with no room at all")):
+    started, told = turning_on(free, answer)
+    check(told == [] and "12.0 GB" in str(started),
+          f"{what} the machine is not turned on ({told})")
+
+
+def syncing(just_started, inside, using):
+    sent = []
+
+    def guest(command, **_keywords):
+        sent.append(command)
+        code = 0 if command != cli_vm.IS_OPEN or using else 1
+        return subprocess.CompletedProcess(command, code, inside, "")
+
+    with patch.object(cli_vm, "_guest", guest), patch.object(cli_vm, "_ssh", lambda c: [c]), \
+            patch.object(cli_vm, "_checkout", lambda: b"code"), \
+            patch.object(cli_vm.subprocess, "run", lambda c, **k: sent.append("copied")), \
+            redirect_stdout(io.StringIO()):
+        cli_vm._sync_code(just_started)
+    return "copied" in sent, any("lightdm" in command for command in sent)
+
+
+same = hashlib.sha256(b"code").hexdigest()
+check(syncing(True, same + "\n", True) == (False, False),
+      "a machine with this very version is left alone")
+check(syncing(True, "", True) == (True, True),
+      "one just turned on gets this version, and opens it again")
+check(syncing(False, "", False) == (True, False) and syncing(False, "", True) == (False, False),
+      "one already on gets it only while nobody is using isaacli in there")
 
 seed = cli_vm.cloud_init("ssh-ed25519 AAAA isaacli-vm\n")
 check(seed.startswith("#cloud-config\n")

@@ -46,7 +46,7 @@ isaacli opens by itself in a terminal on that desktop. You type there, watch wha
 | Command | What it does |
 |---|---|
 | `isaacli vm create [profile]` | builds the machine; needs libvirt (`virsh`), `virt-install`, `virt-manager` and `xorriso` |
-| `isaacli vm update [profile]` | copies this version of isaacli and one model profile into it |
+| `isaacli vm update [profile]` | copies this version of isaacli into it and, when named, one model profile; `isaacli vm` already copies the version by itself |
 | `isaacli vm shell [command]` | a shell inside, or one command |
 | `isaacli vm stop` | shuts it down |
 | `isaacli vm reset` | goes back to how it was built, losing what was done since |
@@ -54,7 +54,7 @@ isaacli opens by itself in a terminal on that desktop. You type there, watch wha
 
 What the machine can reach is limited on purpose. It has the internet, but not your router, the other devices at home or this computer, and no folder is shared. One model profile and the single key it uses are copied in; every other key and cloud login stays outside. The agent has administrator rights in there, so treat that key, and any account you log into in its Chrome, as something it can use. It is told to stop and ask before paying, publishing or sending, which is an instruction to a model and not a barrier.
 
-The machine takes 4 GB of memory while it is on, and its disk grows with use up to 60 GB. The model has to be reachable over the internet, such as one from `isaacli modal`.
+The machine takes 4 GB of memory while it is on, and its disk grows with use up to 60 GB. When this computer has less free than the machine is set to use, `isaacli vm` says so and offers to open it with less that time. The model has to be reachable over the internet, such as one from `isaacli modal`.
 
 ## Modal GPU
 

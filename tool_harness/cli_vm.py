@@ -22,6 +22,7 @@ from pathlib import Path
 
 import config
 import debug
+import hardware
 import local_models
 from cli_i18n import t
 from cli_presentation import say, wrap_text
@@ -37,8 +38,14 @@ IMAGE = "resolute-server-cloudimg-amd64.img"
 IMAGE_URL = "https://cloud-images.ubuntu.com/resolute/current"
 PROGRAMS = ("virsh", "virt-install", "virt-manager", "xorriso", "ssh", "ssh-keygen")
 MEMORY_MIB, CPUS, DISK_GIB = 4096, 4, 60
+# What stays with this computer. Without it a machine that takes a graphics card
+# holds all its memory from the first second, and the desktop stops answering
+# before the kernel gets to end anything.
+HOST_RESERVE_MIB = 1536
 # KiB/s. Building it downloads about 2 GB, and the rest of the house is online.
 DOWNLOAD_LIMIT = "4000,6000,4000"
+# The brackets keep the search from finding the shell that runs it.
+IS_OPEN = "pgrep -f '[t]ool_harness/cli.py'"
 INSTALL_SECONDS = 60 * 60
 # The installation ends with a reboot, and until then the machine can go away in
 # the middle of what comes next: the mark has to be older than this boot.
@@ -128,12 +135,57 @@ def _answers(command="true"):
     return condition
 
 
+def _configured_memory():
+    found = re.search(r"Max memory: *(\d+) KiB", _run("virsh", "dominfo", NAME).stdout)
+    if not found:
+        raise RuntimeError(t("cli.vm.memory_unknown"))
+    return int(found.group(1)) // 1024
+
+
+def _set_memory(mebibytes):
+    """For the next start only: a machine already on keeps what it has."""
+    # The current amount may never pass the maximum, so the order depends on
+    # which way it goes.
+    actions = ["setmem", "setmaxmem"]
+    if mebibytes > _configured_memory():
+        actions.reverse()
+    for action in actions:
+        _run("virsh", action, NAME, f"{mebibytes}M", "--config")
+
+
+def _memory_for_this_start(wanted):
+    """What the machine may take now, which is less when this computer is busy."""
+    free = hardware.ram_available_mb()
+    room = (free - HOST_RESERVE_MIB) // 256 * 256
+    if wanted <= room:
+        return wanted
+    numbers = {"wanted": f"{wanted / 1024:.1f}", "free": f"{free / 1024:.1f}",
+               "room": f"{room / 1024:.1f}"}
+    if room < MEMORY_MIB:
+        raise RuntimeError(t("cli.vm.no_memory", **numbers))
+    if not _confirmed("cli.vm.less_memory", **numbers):
+        raise RuntimeError(t("cli.vm.no_memory", **numbers))
+    return room
+
+
 def start():
+    """Turn it on if it is off. True when it was this call that did it."""
     if not exists():
         raise RuntimeError(t("cli.vm.missing"))
-    if not running():
+    if running():
+        _wait(_answers(), 120, "cli.vm.no_answer")
+        return False
+    wanted = _configured_memory()
+    given = _memory_for_this_start(wanted)
+    try:
+        if given != wanted:
+            _set_memory(given)
         _run("virsh", "start", NAME)
+    finally:
+        if given != wanted:
+            _set_memory(wanted)
     _wait(_answers(), 120, "cli.vm.no_answer")
+    return True
 
 
 def stop():
@@ -149,7 +201,8 @@ def stop():
 
 
 def open_window():
-    start()
+    just_started = start()
+    _sync_code(just_started)
     subprocess.Popen(
         ["virt-manager", "--connect", URI, "--show-domain-console", NAME],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -166,7 +219,7 @@ def _checkout():
     else:
         listed = _run("git", "-C", ROOT, "ls-files", "-z").stdout.split("\0")
     packed = io.BytesIO()
-    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+    with tarfile.open(fileobj=packed, mode="w") as archive:
         for name in listed:
             if name and (ROOT / name).exists():
                 archive.add(ROOT / name, name, recursive=False)
@@ -192,11 +245,42 @@ def pick_profile(data, wanted=None):
     raise RuntimeError(t("cli.vm.no_profile"))
 
 
-def update(wanted=None):
+def _sync_code(just_started=False):
+    """Leave inside the machine the very isaacli that opened it.
+
+    Copied and not shared: a shared folder would show the agent this checkout,
+    with whatever is in it that is not part of the program.
+    """
+    packed = _checkout()
+    digest = hashlib.sha256(packed).hexdigest()
+    if _guest("cat ~/isaacli/.synced", check=False).stdout.strip() == digest:
+        return
+    working = _guest(IS_OPEN, check=False).returncode == 0
+    if working and not just_started:
+        # Somebody is using it: files changed under a running program break it.
+        say(t("cli.vm.older_inside"))
+        return
+    subprocess.run(_ssh("rm -rf ~/isaacli.new && mkdir ~/isaacli.new && "
+                        "tar -xf - -C ~/isaacli.new && "
+                        f"echo {digest} > ~/isaacli.new/.synced && rm -rf ~/isaacli && "
+                        "mv ~/isaacli.new ~/isaacli"), input=packed, check=True)
+    if just_started:
+        # The desktop opens isaacli by itself and may have been faster than the
+        # copy. Nothing else is open yet, so it logs in again.
+        _guest("sudo systemctl restart lightdm")
+    say(t("cli.vm.synced"))
+
+
+def update(wanted=None, just_started=False):
     """This checkout, one profile, and the one key that profile uses.
 
-    The other keys and the login of any cloud account stay out here.
+    The other keys and the login of any cloud account stay out here. A machine
+    that already has its configuration keeps it unless a profile is named.
     """
+    _sync_code(just_started)
+    if wanted is None and _guest("test -s ~/.config/isaacli/config.json",
+                                 check=False).returncode == 0:
+        return
     data = config.load()
     name = pick_profile(data, wanted)
     item = data["profiles"][name]
@@ -206,9 +290,6 @@ def update(wanted=None):
                         "default_profile": name, "profiles": {name: item}},
         "secrets.json": {key: config.load_secret(key)} if key else {},
     }
-    subprocess.run(_ssh("rm -rf ~/isaacli.new && mkdir ~/isaacli.new && "
-                        "tar -xzf - -C ~/isaacli.new && rm -rf ~/isaacli && "
-                        "mv ~/isaacli.new ~/isaacli"), input=_checkout(), check=True)
     _guest("umask 077; mkdir -p ~/.config/isaacli; cd ~/.config/isaacli; python3 -c '"
            "import json, sys\n"
            "for name, data in json.load(sys.stdin).items():\n"
@@ -326,9 +407,9 @@ def create(wanted=None):
     say(t("cli.vm.ready"))
 
 
-def _confirmed(key):
+def _confirmed(key, **values):
     try:
-        answer = input(wrap_text(t(key)))
+        answer = input(wrap_text(t(key, **values)))
     except EOFError:
         answer = ""
     if answer.strip().lower() == t("cli.uninstall.confirm_yes"):
@@ -369,8 +450,7 @@ def run(arguments):
         if action == "create" and len(rest) <= 1:
             return create(*rest) or 0
         if action == "update" and len(rest) <= 1:
-            start()
-            return update(*rest) or 0
+            return update(*rest, just_started=start()) or 0
         if action == "shell":
             start()
             return subprocess.run(_ssh(*rest), check=False).returncode
