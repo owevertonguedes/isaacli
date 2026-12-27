@@ -8,7 +8,7 @@ Here it gets a failing test, finds the bug, fixes it and runs the test again, wi
 
 ![The agent reads the code, fixes the bug, runs the test again and it passes](docs/assets/demo.gif)
 
-*Recorded with Qwen4-35B-A3B at two bits (UD-IQ2_XS), served through llama.cpp on a GTX 1650 with 4 GB of VRAM and 16 GB of RAM, played back at 4x. The tokens per second belong to that model on that machine, not to isaacli.*
+*Recorded with Qwen4-35B-A3B at two bits (UD-IQ2_XS), served through llama.cpp on a GTX 1650 with 4 GB of VRAM and 16 GB of RAM, played back at 4x. At the end, Ctrl+O opens everything the agent did, in full. The tokens per second belong to that model on that machine, not to isaacli.*
 
 Its commands cannot write outside the project folder, even the ones you approve: inside the sandbox everything else is read-only. When a command fails, isaacli says so itself instead of trusting the model's summary.
 

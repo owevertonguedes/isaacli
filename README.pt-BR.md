@@ -8,7 +8,7 @@ Aqui ele recebe um teste que falha, acha o defeito, conserta e roda o teste de n
 
 ![O agente lê o código, conserta o defeito, roda o teste de novo e ele passa](docs/assets/demo.gif)
 
-*Gravado com o Qwen4-35B-A3B a dois bits (UD-IQ2_XS), servido pelo llama.cpp numa GTX 1650 com 4 GB de VRAM e 16 GB de RAM, reproduzido a 4x. Os tokens por segundo são daquele modelo naquela máquina, não do isaacli.*
+*Gravado com o Qwen4-35B-A3B a dois bits (UD-IQ2_XS), servido pelo llama.cpp numa GTX 1650 com 4 GB de VRAM e 16 GB de RAM, reproduzido a 4x. No fim, o Ctrl+O abre tudo o que o agente fez, por inteiro. Os tokens por segundo são daquele modelo naquela máquina, não do isaacli.*
 
 Os comandos dele não escrevem fora da pasta do projeto, nem os que você autoriza: dentro do sandbox todo o resto é somente leitura. Quando um comando falha, o próprio isaacli avisa, em vez de confiar no resumo do modelo.
 
