@@ -1007,7 +1007,7 @@ def review(cmd, authorized=False):
     # the working directory" is exactly where isaac's work lives.
     if program == "find" and not authorized:
         for flag in ("-exec", "-execdir", "-delete", "-ok", "-okdir",
-                     "-fprintf", "-fls", "-fprint"):
+                     "-fprintf", "-fls", "-fprint", "-fprint0"):
             if flag in parts:
                 raise LineDenied(
                     f"'find {flag}' does not run without asking, because it "
@@ -1021,6 +1021,12 @@ def review(cmd, authorized=False):
                 "name the git subcommand first (e.g. git status). Before it "
                 "only -C DIR and --no-pager run without asking; for any other "
                 "option ask the user, who can approve this line as it is.")
+        if not authorized and any(
+                part.split("=")[0] == "--output" for part in parts):
+            raise LineDenied(
+                "'--output' does not run without asking, because it writes over "
+                "a file instead of showing the result. Ask the user: they can "
+                "approve it, or run it without --output and read the answer.")
         if sub not in GIT_ALLOWED and not authorized:
             raise Denied(
                 f"'git {sub}' does not run without asking. Ask the user: they "

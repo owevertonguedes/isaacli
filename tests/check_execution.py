@@ -293,6 +293,11 @@ for attempt in ["find . -name '*.py' -exec sh -c 'echo hi' ;",
                 "find . -name x -ok rm {} ;"]:
     check(denied(execution.run_command(attempt)), f"refused: {attempt!r}")
 check(find_target.exists(), "the file survived 'find -delete'")
+for attempt in ["git diff --output=victim.py", "git log --output victim.py",
+                "find . -name x -fprint0 victim.py"]:
+    check(denied(execution.run_command(attempt)), f"refused: {attempt!r}")
+check(find_target.read_text() == "do not delete me\n",
+      "a read that writes over a file does not run unasked")
 check(not denied(execution.run_command("find . -name '*.py'")),
       "a normal find (searching only) still works")
 
