@@ -78,8 +78,12 @@ check(order[-1] == "cpu" and "vulkan" in order,
       f"the CPU build is always the last resort and never absent (got {order})")
 check(llama_cpp.backend_order(vendors=[], system="linux") == ["cpu"],
       "a machine with no GPU is offered the CPU build and nothing else")
-check(llama_cpp.backend_order(vendors=["nvidia"], system="darwin") == [],
+check(llama_cpp.backend_order(vendors=["nvidia"], system="darwin") == ["cpu"],
       "macOS is not offered a backend menu it does not have")
+mac_build = llama_cpp.parse_asset("llama-b10595-bin-macos-arm64.tar.gz")
+check(llama_cpp.choose_asset({mac_build["backend"]: mac_build},
+                             llama_cpp.backend_order(system="darwin")) == (mac_build, []),
+      "a Mac is given the one build upstream publishes for it")
 
 # With no asset under the plain name "cuda", which is every Linux release so
 # far, an NVIDIA machine lands on the build that can address the card.

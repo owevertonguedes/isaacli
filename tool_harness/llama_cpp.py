@@ -203,12 +203,12 @@ def backend_order(vendors=None, drm_root="/sys/class/drm", system=None):
     """Backends worth offering on this machine, best first.
 
     macOS is the exception with no choice in it: upstream ships one build per
-    architecture and Metal is inside it, so offering a backend menu there would
-    be inventing a decision the platform does not have.
+    architecture and Metal is inside it. Its asset names no backend, so it is
+    listed here under the plain one; an empty order would match no asset at all.
     """
     system, _arch = _target(system)
     if system == "macos":
-        return []
+        return [CPU_BACKEND]
     vendors = gpu_vendors(drm_root) if vendors is None else list(vendors)
     order = []
     for vendor in vendors:
