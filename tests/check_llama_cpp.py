@@ -312,6 +312,11 @@ def failing_run(command, **kwargs):
     return FakeResult(returncode=1, stderr="vulkan: no usable devices found")
 
 
+check("VK_LOADER_DRIVERS_DISABLE" not in llama_cpp.compute_environment(
+          {"VK_LOADER_DRIVERS_DISABLE": "*nvidia*", "PATH": "/bin"})
+      and llama_cpp._environment("/x", {"VK_LOADER_DRIVERS_DISABLE": "*nvidia*"})
+      == {"LD_LIBRARY_PATH": "/x"},
+      "a desktop that hides the card from its programs does not hide it here")
 devices = llama_cpp.list_devices(server, run_fn=working_run)
 check([d["id"] for d in devices] == ["Vulkan0", "Vulkan1"]
       and devices[1]["free_mb"] == 1547,

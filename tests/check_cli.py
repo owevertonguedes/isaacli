@@ -1822,6 +1822,8 @@ class FakeLocalServerProcess:
 
     def __init__(self, cmd, *_a, **kwargs):
         launched.append(cmd)
+        check("VK_LOADER_DRIVERS_DISABLE" not in (kwargs.get("env") or os.environ),
+              "a desktop that hides the card does not hide it from the local server")
         check(kwargs.get("start_new_session") is True,
               "the managed local server is born outside the terminal's group")
         local_server["active"] = True
@@ -1842,6 +1844,7 @@ try:
     cli_ollama._probe_health = (
         lambda url, timeout=2: "ok" if local_server["active"] else None)
     app.subprocess.Popen = FakeLocalServerProcess
+    os.environ["VK_LOADER_DRIVERS_DISABLE"] = "*nvidia*"
     cli_ollama._pid_identity = lambda pid: local_identities.get(int(pid))
     cli_ollama._same_process = (
         lambda pid, start: local_identities.get(int(pid or -1)) == start)
@@ -1883,6 +1886,7 @@ finally:
         os.environ["ISAACLI_RUNTIME_DIR"] = original_runtime
     cli_ollama._probe_health = original_probe
     app.subprocess.Popen = original_popen
+    os.environ.pop("VK_LOADER_DRIVERS_DISABLE", None)
     cli_ollama._pid_identity = original_identity
     cli_ollama._same_process = original_same
     app.os.kill = original_kill

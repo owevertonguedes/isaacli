@@ -432,6 +432,18 @@ def extract(archive, root):
     return server
 
 
+def compute_environment(environ=None):
+    """This environment, without what hides a card from Vulkan.
+
+    A desktop told to draw on the integrated card sets that variable for every
+    program of the session. The server here is given its card by name, and with
+    the card hidden it refused to start: "invalid device: Vulkan1".
+    """
+    environ = dict(os.environ if environ is None else environ)
+    environ.pop("VK_LOADER_DRIVERS_DISABLE", None)
+    return environ
+
+
 def _environment(root, environ=None):
     """The library path a relocated build needs to load its own shared objects.
 
@@ -439,7 +451,7 @@ def _environment(root, environ=None):
     shared libraries sit beside the binary rather than in a lib directory. This
     is the same fact that made the first prepared Kaggle runtime fail to load.
     """
-    environ = dict(os.environ if environ is None else environ)
+    environ = compute_environment(environ)
     existing = environ.get("LD_LIBRARY_PATH", "")
     environ["LD_LIBRARY_PATH"] = os.pathsep.join(
         [str(root)] + ([existing] if existing else []))

@@ -431,6 +431,7 @@ class OllamaMixin:
                         command, stdin=subprocess.DEVNULL,
                         stdout=log, stderr=subprocess.STDOUT,
                         start_new_session=True,
+                        env=llama_cpp.compute_environment(),
                     )
             except Exception as e:
                 self._log("error", error=f"autostart: {e}")
