@@ -8,6 +8,7 @@ and is not started.
 """
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -102,6 +103,29 @@ alive = subprocess.run(["pgrep", "-fx", "sleep 9.73"], stdout=subprocess.DEVNULL
                        check=False).returncode == 0
 check("TIMED OUT" in result and time.monotonic() - started < 5 and not alive,
       "a command past its time ends with everything it started")
+
+# A loop that only grows, as a model once wrote it. The ceiling is lowered so
+# the test proves the kill without filling the machine that runs it.
+real_ceiling = computer._memory_ceiling
+check(0 < real_ceiling() < os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
+      "the ceiling is read from the memory of this machine")
+if computer._can_cap_memory():
+    computer._memory_ceiling = lambda: 200 << 20
+    started = time.time()
+    result = computer.shell(
+        "sleep 30 & echo pid=$!; python3 -c 'x = []\nwhile True: x.append(bytearray(b\"x\") * (1 << 20))'", timeout=60)
+    computer._memory_ceiling = real_ceiling
+    left = int(result.split("pid=")[-1].split()[0])
+    alive = Path(f"/proc/{left}").exists()
+    if alive:
+        os.kill(left, 15)
+    check("was killed" in result and "200 MiB" in result and time.time() - started < 50,
+          f"a command that never stops allocating is killed at the ceiling, and says so ({result[-160:]!r})")
+    check(alive, "a program the same command left running survives that")
+else:
+    check("no memory ceiling" in computer.shell("true"),
+          "a machine that cannot cap memory says so with the command")
+
 result = computer.shell("head -c 3000000 /dev/zero | tr '\\0' x; echo END")
 check(len(result) < 60_000 and "END" in result and "left out" in result,
       f"three megabytes of output reach the model cut, with the end kept ({len(result)})")

@@ -11,9 +11,11 @@ can use, and the terminal is the one the conversation happens in.
 """
 import atexit
 import base64
+import functools
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -99,15 +101,52 @@ def take_image():
 
 # --- shell ---------------------------------------------------------------------
 
+def _capped(ceiling):
+    """The prefix that gives a command a memory ceiling of its own.
+
+    OOMPolicy: only the process that grew is killed, not a program the same
+    command left open on the screen.
+    """
+    return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={ceiling}",
+            "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--"]
+
+
+@functools.lru_cache(maxsize=1)
+def _can_cap_memory():
+    """Whether a command can be put in a cgroup of its own on this machine."""
+    if not shutil.which("systemd-run"):
+        return False
+    try:
+        return subprocess.run([*_capped(1 << 30), "true"],
+                              capture_output=True, timeout=20, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as error:
+        debug.note("computer._can_cap_memory", str(error))
+        return False
+
+
+def _memory_ceiling():
+    """Bytes one command may hold: most of what is free now, never all of it.
+
+    A loop that keeps allocating used to take the whole machine with it, the
+    session and the way in included.
+    """
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) * 1024 * 3 // 4
+    return None
+
+
 def shell(cmd, timeout=DEFAULT_TIMEOUT):
     import tools
 
     timeout = max(1, min(int(timeout), MAX_TIMEOUT))
+    ceiling = _memory_ceiling() if _can_cap_memory() else None
+    prefix = _capped(ceiling) if ceiling else []
     # A file and not a pipe: a program left in the background keeps a pipe open,
     # and waiting for it to close would wait for that program.
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(
-            ["bash", "-lc", cmd], cwd=tools.SANDBOX_ROOT, stdin=subprocess.DEVNULL,
+            [*prefix, "bash", "-lc", cmd], cwd=tools.SANDBOX_ROOT, stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
             env={**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0"),
                  "DEBIAN_FRONTEND": "noninteractive"})
@@ -135,6 +174,11 @@ def shell(cmd, timeout=DEFAULT_TIMEOUT):
     ending = (f"(exit code: {code})" if code is not None else
               f"TIMED OUT after {timeout}s and was killed. Pass a larger `timeout`, "
               "or end the command with `&` if it is meant to keep running.\n(exit code: 124)")
+    if not ceiling:
+        ending += "\nNOTE: systemd-run is missing or did not answer, so the command had no memory ceiling."
+    elif code in (137, -signal.SIGKILL):
+        ending += (f"\nNOTE: something in it was killed. A command may hold {ceiling >> 20} MiB; "
+                   "past that it is stopped, so use less memory at once.")
     return "\n".join(part for part in (f"$ {cmd}", text, ending) if part)
 
 
