@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -283,6 +284,27 @@ if Path("/run/systemd/resolve").exists():
 if Path("/run/NetworkManager/resolv.conf").exists():
     check("/run/NetworkManager/resolv.conf" in push_line,
           "git push mounts NetworkManager's resolv.conf when it exists")
+
+# On a line of its own the push gets the ssh key. Next to other programs it does
+# not, because they would get it too, and the output has to say that.
+execution.TIMEOUT_SECONDS, usual_timeout = 20, execution.TIMEOUT_SECONDS
+for line, noted in (("git add -A && git push origin master", True),
+                    ("true; gh --version | cat", True),
+                    ("git push origin master", False),
+                    ("echo 'git push' | cat", False),
+                    ("git log --oneline | cat", False)):
+    out = execution.run_command(line, authorized=True)
+    check(("had no access to the user's credentials" in out) == noted,
+          f"{line!r} {'explains' if noted else 'does not mention'} the missing credentials: {out[-300:]!r}")
+execution.TIMEOUT_SECONDS = usual_timeout
+sock = tempfile.NamedTemporaryFile()
+with unittest.mock.patch.dict(os.environ, SSH_AUTH_SOCK=sock.name):
+    for line, given in (("git push origin master", True),
+                        ("git add -A && git push origin master", False)):
+        jail = execution.build_bwrap(execution.review(line, authorized=True),
+                                     Path(tools.SANDBOX_ROOT), network=True)
+        check((sock.name in jail) == given,
+              f"{line!r} {'gets' if given else 'does not get'} the ssh key")
 
 print("\n=== 5b. find only searches: no -exec (the shell through the window) nor -delete ===")
 find_target = root / "victim.py"

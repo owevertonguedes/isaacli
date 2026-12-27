@@ -1401,6 +1401,28 @@ def run_command(cmd: str, authorized=False) -> str:
     """
     import tools  # late: SANDBOX_ROOT changes when the user switches folders
 
+# `git push` or `gh` as a program of its own inside a longer line: at the start,
+# or after an operator, a newline or an opening bracket.
+CREDENTIAL_IN_LINE = re.compile(r"(?:^|[;&|(`\n])\s*(git\s+push|gh)(?=\s|$)")
+
+
+def _credential_note(argv):
+    """Why a push inside a shell line had no key to authenticate with.
+
+    The line gets none on purpose: every other program on it would be able to
+    use the same key. Without the reason, the failure reads as a broken key.
+    """
+    if argv[:2] != ["sh", "-c"] or len(argv) != 3:
+        return []
+    found = CREDENTIAL_IN_LINE.search(QUOTED.sub("x", argv[2]))
+    if not found:
+        return []
+    return [f"NOTE: '{found[1]}' had no access to the user's credentials here, "
+            f"because on a line with other programs every one of them would have "
+            f"it too. If it failed to authenticate, send that command alone, in "
+            f"a call of its own."]
+
+
     if shutil.which("bwrap") is None:
         return ("DENIED: bwrap is not installed, and without it there is no "
                 "containment. I will not run a command directly on the host.\n"
@@ -1530,3 +1552,4 @@ SCHEMA = {
         },
     },
 }
+    parts.extend(_credential_note(argv))
