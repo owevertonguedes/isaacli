@@ -68,6 +68,8 @@ Modal's free plan includes US$30 of compute a month and asks for a payment card.
 
 ## Kaggle GPU
 
+> **Read this before using it.** On 2026-12-09 Kaggle [announced](https://www.kaggle.com/discussions/product-feedback/766456) that LLM endpoints are not an appropriate use of its free compute, and its staff added on 2026-12-15 that doing nothing but hosting an LLM can get an account banned. That is what this command does. The same post says demand has outgrown capacity, so a session can wait in the queue for days. The command still exists, but it is no longer recommended.
+
 Run `isaacli kaggle` when the model should run on Kaggle. The command:
 
 1. detects an existing Kaggle CLI or offers one isolated per-user installation;
@@ -97,11 +99,11 @@ A recorded kernel that Kaggle no longer runs is forgotten on the next run, toget
 reasoning effort. The first interactive run opens it automatically when no
 profile exists.
 
-### Local models through Ollama
-
 ### How the suggested models are ordered
 
 The suggested models are ordered by the task you declare at setup, because no single score answers every question. Fixing a bug leads with Terminal-Bench 4.1 (an agent working in a terminal), building something new with FrontierCode-AA 2.0 (writing new code), and explaining code with the Intelligence Index (broad reasoning). Those three come from [Artificial Analysis](https://artificialanalysis.ai), which runs its own evaluations on the original weights and is shown as "AA" on the row. Models it has not evaluated fall back to the scores their makers published, such as SWE-bench, with the publisher named on the row. A score describes the original weights, not the quantized file you download, and no row compares numbers from different benchmarks.
+
+### Local models through Ollama
 
 Installed tags are read live from the Ollama API. The model menu has two
 sections:

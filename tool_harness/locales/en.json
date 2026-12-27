@@ -178,7 +178,7 @@
   "cli.uninstall.kaggle.remote_failed_one": "could not delete {ref} on Kaggle: {error}",
   "cli.uninstall.kaggle.remote_failed": "could not check what is on Kaggle: {error}. Local removal continues.",
   "cli.kaggle.usage": "use: isaacli kaggle [--flow-validation-cpu | --prepare-assets | --stop]",
-  "cli.kaggle.terms": "NOTICE: Kaggle is a third-party service with quotas and sessions that may stop. Its terms were not designed for using notebooks as a persistent API server. Review them before continuing.",
+  "cli.kaggle.terms": "NOTICE: this starts an LLM endpoint, and Kaggle does not allow them on its free compute: an account that only hosts an LLM can be banned. Sessions can also wait in the queue for days. Details: https://www.kaggle.com/discussions/product-feedback/766456",
   "cli.kaggle.account": "A Kaggle account and phone verification are required for GPU access. Account creation and phone verification must be completed on kaggle.com.",
   "cli.kaggle.accounts.none": "No Kaggle account is registered in isaacli. Add the first account now.",
   "cli.kaggle.accounts.title": "Which Kaggle account should this run use?",

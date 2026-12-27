@@ -178,7 +178,7 @@
   "cli.uninstall.kaggle.remote_failed_one": "não foi possível apagar {ref} no Kaggle: {error}",
   "cli.uninstall.kaggle.remote_failed": "não foi possível conferir o que está no Kaggle: {error}. A remoção local continua.",
   "cli.kaggle.usage": "use: isaacli kaggle [--flow-validation-cpu | --prepare-assets | --stop]",
-  "cli.kaggle.terms": "AVISO: o Kaggle é um serviço de terceiros com quota e sessões que podem cair. Os termos não foram feitos pensando no uso de notebooks como servidor persistente de API. Revise-os antes de continuar.",
+  "cli.kaggle.terms": "AVISO: isto inicia um servidor de LLM, e o Kaggle não permite isso no uso grátis: uma conta que só hospeda LLM pode ser banida. A sessão também pode esperar dias na fila. Detalhes: https://www.kaggle.com/discussions/product-feedback/766456",
   "cli.kaggle.account": "Uma conta do Kaggle e verificação por telefone são obrigatórias para usar GPU. A criação da conta e a verificação precisam ser concluídas em kaggle.com.",
   "cli.kaggle.accounts.none": "Nenhuma conta do Kaggle está registrada no isaacli. Adicione a primeira conta agora.",
   "cli.kaggle.accounts.title": "Qual conta do Kaggle esta execução deve usar?",
