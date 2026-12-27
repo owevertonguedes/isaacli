@@ -37,15 +37,12 @@ URI = "qemu:///system"
 IMAGE = "resolute-server-cloudimg-amd64.img"
 IMAGE_URL = "https://cloud-images.ubuntu.com/resolute/current"
 PROGRAMS = ("virsh", "virt-install", "virt-manager", "xorriso", "ssh", "ssh-keygen")
-MEMORY_MIB, CPUS, DISK_GIB = 4096, 4, 60
-# What stays with this computer. Without it a machine that takes a graphics card
-# holds all its memory from the first second, and the desktop stops answering
-# before the kernel gets to end anything.
-HOST_RESERVE_MIB = 1536
+DISK_GIB = 60
+# The least its desktop, Chrome and the agent work in. How much it really gets
+# is worked out from this computer at every start.
+MIN_MEMORY_MIB = 2560
 # KiB/s. Building it downloads about 2 GB, and the rest of the house is online.
 DOWNLOAD_LIMIT = "4000,6000,4000"
-# The brackets keep the search from finding the shell that runs it.
-IS_OPEN = "pgrep -f '[t]ool_harness/cli.py'"
 INSTALL_SECONDS = 60 * 60
 # The installation ends with a reboot, and until then the machine can go away in
 # the middle of what comes next: the mark has to be older than this boot.
@@ -135,37 +132,33 @@ def _answers(command="true"):
     return condition
 
 
-def _configured_memory():
-    found = re.search(r"Max memory: *(\d+) KiB", _run("virsh", "dominfo", NAME).stdout)
-    if not found:
-        raise RuntimeError(t("cli.vm.memory_unknown"))
-    return int(found.group(1)) // 1024
+def _memory_now():
+    """What the machine takes at this start, and the most it could, in MiB.
+
+    A fixed amount is wrong on every computer but one: too much for a small or
+    busy one, which froze, and too little for a large one.
+    """
+    total, free = hardware.ram_mb(), hardware.ram_available_mb()
+    # With a graphics card passed to it the machine takes the whole amount at
+    # once, and what it has the card for is a model, which needs the room.
+    # Without one the amount is only how far it may grow as it works.
+    holds_a_card = "<hostdev" in _run(
+        "virsh", "dumpxml", NAME, "--inactive", check=False).stdout
+    most = max(MIN_MEMORY_MIB, total * 3 // 4 if holds_a_card else total // 2)
+    # Kept for what is open here to grow into. Without it the desktop stops
+    # answering before the kernel gets to end anything.
+    keep = max(1536, total // 8)
+    given = min(most, free - keep) // 256 * 256
+    if given < MIN_MEMORY_MIB:
+        raise RuntimeError(t("cli.vm.no_memory", free=f"{free / 1024:.1f}",
+                             needed=f"{(MIN_MEMORY_MIB + keep) / 1024:.1f}"))
+    return given, most // 256 * 256
 
 
 def _set_memory(mebibytes):
     """For the next start only: a machine already on keeps what it has."""
-    # The current amount may never pass the maximum, so the order depends on
-    # which way it goes.
-    actions = ["setmem", "setmaxmem"]
-    if mebibytes > _configured_memory():
-        actions.reverse()
-    for action in actions:
+    for action in ("setmaxmem", "setmem"):
         _run("virsh", action, NAME, f"{mebibytes}M", "--config")
-
-
-def _memory_for_this_start(wanted):
-    """What the machine may take now, which is less when this computer is busy."""
-    free = hardware.ram_available_mb()
-    room = (free - HOST_RESERVE_MIB) // 256 * 256
-    if wanted <= room:
-        return wanted
-    numbers = {"wanted": f"{wanted / 1024:.1f}", "free": f"{free / 1024:.1f}",
-               "room": f"{room / 1024:.1f}"}
-    if room < MEMORY_MIB:
-        raise RuntimeError(t("cli.vm.no_memory", **numbers))
-    if not _confirmed("cli.vm.less_memory", **numbers):
-        raise RuntimeError(t("cli.vm.no_memory", **numbers))
-    return room
 
 
 def start():
@@ -175,15 +168,15 @@ def start():
     if running():
         _wait(_answers(), 120, "cli.vm.no_answer")
         return False
-    wanted = _configured_memory()
-    given = _memory_for_this_start(wanted)
+    given, most = _memory_now()
     try:
-        if given != wanted:
-            _set_memory(given)
+        _set_memory(given)
         _run("virsh", "start", NAME)
     finally:
-        if given != wanted:
-            _set_memory(wanted)
+        # Turned on from another program, nobody measures: it gets the least.
+        _set_memory(MIN_MEMORY_MIB)
+    say(t("cli.vm.memory" if given == most else "cli.vm.memory_short",
+          given=f"{given / 1024:.1f}", most=f"{most / 1024:.1f}"))
     _wait(_answers(), 120, "cli.vm.no_answer")
     return True
 
@@ -246,29 +239,41 @@ def pick_profile(data, wanted=None):
 
 
 def _sync_code(just_started=False):
-    """Leave inside the machine the very isaacli that opened it.
+    """Make the isaacli inside the machine the very one that opened it.
 
     Copied and not shared: a shared folder would show the agent this checkout,
-    with whatever is in it that is not part of the program.
+    with whatever is in it that is not part of the program. Every version has a
+    folder of its own and `~/isaacli` points at the current one, so a program
+    already open never finds files of another version under it.
     """
     packed = _checkout()
-    digest = hashlib.sha256(packed).hexdigest()
-    if _guest("cat ~/isaacli/.synced", check=False).stdout.strip() == digest:
-        return
-    working = _guest(IS_OPEN, check=False).returncode == 0
-    if working and not just_started:
-        # Somebody is using it: files changed under a running program break it.
-        say(t("cli.vm.older_inside"))
-        return
-    subprocess.run(_ssh("rm -rf ~/isaacli.new && mkdir ~/isaacli.new && "
-                        "tar -xf - -C ~/isaacli.new && "
-                        f"echo {digest} > ~/isaacli.new/.synced && rm -rf ~/isaacli && "
-                        "mv ~/isaacli.new ~/isaacli"), input=packed, check=True)
+    version = hashlib.sha256(packed).hexdigest()[:16]
+    current = _guest("readlink ~/isaacli", check=False).stdout.strip()
+    changed = not current.endswith(version)
+    if changed:
+        subprocess.run(_ssh(f"""set -e
+            all=.local/lib/isaacli; new=$all/{version}
+            mkdir -p $all
+            if [ ! -d $new ]; then
+                rm -rf $all/partial; mkdir $all/partial
+                tar -xf - -C $all/partial
+                mv $all/partial $new
+            fi
+            [ -L isaacli ] || rm -rf isaacli
+            ln -sfn $new isaacli
+            for old in $all/*; do
+                [ $old = $new ] || pgrep -f "$old/[t]ool_harness/" >/dev/null || rm -rf $old
+            done"""), input=packed, check=True)
+        say(t("cli.vm.synced"))
     if just_started:
-        # The desktop opens isaacli by itself and may have been faster than the
-        # copy. Nothing else is open yet, so it logs in again.
-        _guest("sudo systemctl restart lightdm")
-    say(t("cli.vm.synced"))
+        if changed:
+            # The desktop opens isaacli by itself and may have been faster than
+            # the copy. Nothing else is open yet, so it logs in again.
+            _guest("sudo systemctl restart lightdm")
+    # The brackets keep the search from finding the shell that runs it.
+    elif _guest(f"pgrep -af '[t]ool_harness/cli.py' | grep -qv {version}",
+                check=False).returncode == 0:
+        say(t("cli.vm.older_open"))
 
 
 def update(wanted=None, just_started=False):
@@ -353,6 +358,7 @@ def create(wanted=None):
         raise RuntimeError(t("cli.vm.already"))
     # Asked before half an hour of work and not after it.
     pick_profile(config.load(), wanted)
+    memory, _most = _memory_now()
     if "default" not in _run("virsh", "net-list", "--name").stdout.split():
         _run("virsh", "net-start", "default")
     gateway = re.search(r"ip address='([^']+)", _run(
@@ -380,7 +386,8 @@ def create(wanted=None):
     _run("virsh", "vol-upload", DISK, image, "--pool", "default")
     _run("virsh", "vol-resize", DISK, f"{DISK_GIB}G", "--pool", "default")
     _run("virt-install", "--name", NAME, "--osinfo", "name=linux2024",
-         "--memory", MEMORY_MIB, "--vcpus", CPUS, "--cpu", "host-passthrough",
+         "--memory", memory, "--vcpus", max(2, (os.cpu_count() or 4) // 2),
+         "--cpu", "host-passthrough",
          "--import", "--disk", f"vol=default/{DISK},bus=virtio,discard=unmap",
          "--network", f"network=default,model=virtio,filterref.filter={FILTER}",
          "--graphics", "spice,listen=none",

@@ -6,7 +6,6 @@ refuse to exist. No model is ever reached from here, and the only commands the
 shell tool is given are echo, sleep and head. The machine itself is libvirt's
 and is not started.
 """
-import hashlib
 import io
 import json
 import os
@@ -326,63 +325,108 @@ cli_vm._run, cli_vm._guest = real_run_vm, real_guest
 check(answered and commands.count(("virsh", "start")) == 1,
       "a machine left off by its own reboot is turned on again, once")
 
-# A machine holds all its memory from the first second. Turned on with too little
-# left it froze this computer, so what is measured here is what libvirt is told.
-def turning_on(free, answer, wanted=12288):
+# With a fixed amount it froze a busy computer and wasted a large one, so what is
+# measured here is what libvirt is told for several computers.
+def turning_on(total, free, card=False):
     told = []
 
     def libvirt(*command, **_keywords):
         told.append(" ".join(command[1:]))
-        text = f"Max memory:     {wanted * 1024} KiB\n" if command[1] == "dominfo" else "shut off\n"
+        text = ("<hostdev mode='subsystem'>" if card else "<domain>"
+                ) if command[1] == "dumpxml" else "shut off\n"
         return subprocess.CompletedProcess(command, 0, text, "")
 
+    screen = io.StringIO()
     with patch.object(cli_vm, "_run", libvirt), patch.object(cli_vm, "_wait"), \
             patch.object(cli_vm, "exists", lambda: True), \
+            patch.object(cli_vm.hardware, "ram_mb", lambda: total), \
             patch.object(cli_vm.hardware, "ram_available_mb", lambda: free), \
-            patch("builtins.input", lambda _prompt: answer), \
-            redirect_stdout(io.StringIO()):
+            redirect_stdout(screen):
         try:
-            started = cli_vm.start()
+            cli_vm.start()
         except RuntimeError as error:
-            started = str(error)
-    return started, [line for line in told if not line.startswith("dom")]
+            return str(error), told
+    before, after = told[:told.index("start isaacli")], told[told.index("start isaacli"):]
+    check("setmaxmem isaacli 2560M --config" in after,
+          "turned on from another program, the machine takes the least")
+    return int(next(line for line in before if "setmaxmem" in line).split()[2][:-1]), \
+        screen.getvalue()
 
 
-check(turning_on(14000, "") == (True, ["start isaacli"]),
-      "a machine that fits is turned on with no question")
-started, told = turning_on(10800, "y")
-check(started is True and told.index("setmaxmem isaacli 9216M --config")
-      < told.index("start isaacli") < told.index("setmaxmem isaacli 12288M --config"),
-      f"one that does not fit takes less this once, and keeps its setting ({told})")
-for free, answer, what in ((10800, "", "without a yes"), (3000, "y", "with no room at all")):
-    started, told = turning_on(free, answer)
-    check(told == [] and "12.0 GB" in str(started),
-          f"{what} the machine is not turned on ({told})")
+for total, free, card, expected in (
+        (7800, 6000, False, 3840), (15810, 11159, True, 8960), (15810, 14500, True, 11776),
+        (15810, 14500, False, 7680), (64000, 60000, False, 32000)):
+    given, said = turning_on(total, free, card)
+    check(given == expected and free - given >= total // 8 and f"{given / 1024:.1f}" in said,
+          f"with {free} of {total} MiB free{' and a card' if card else ''} it gets {given}")
+for total, free in ((15810, 3000), (3900, 3000)):
+    refused, told = turning_on(total, free)
+    check("2.9 GB" in str(refused) and "start isaacli" not in told,
+          f"with {free} of {total} MiB free it is not turned on")
 
 
-def syncing(just_started, inside, using):
-    sent = []
+# The command that brings the program in runs here for real, in a home of its own.
+def syncing(home, code, just_started=False):
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as archive:
+        for name, text in {"isaacli": (HERE.parent / "isaacli").read_text(),
+                           "tool_harness/cli.py": code}.items():
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(text.encode()), 0o755
+            archive.addfile(entry, io.BytesIO(text.encode()))
+    sent, screen = [], io.StringIO()
 
     def guest(command, **_keywords):
         sent.append(command)
-        code = 0 if command != cli_vm.IS_OPEN or using else 1
-        return subprocess.CompletedProcess(command, code, inside, "")
+        if "lightdm" in command:
+            return None
+        # Only what runs from this home: another isaacli may be open here.
+        command = command.replace("[t]ool_harness/cli.py", f"{home}/.*[t]ool_harness/cli.py")
+        return subprocess.run(["bash", "-c", command], cwd=home, capture_output=True,
+                              text=True, env={**os.environ, "HOME": str(home)}, check=False)
 
-    with patch.object(cli_vm, "_guest", guest), patch.object(cli_vm, "_ssh", lambda c: [c]), \
-            patch.object(cli_vm, "_checkout", lambda: b"code"), \
-            patch.object(cli_vm.subprocess, "run", lambda c, **k: sent.append("copied")), \
-            redirect_stdout(io.StringIO()):
+    with patch.object(cli_vm, "_guest", guest), \
+            patch.object(cli_vm, "_ssh", lambda c: ["bash", "-c", f"cd {home}\n{c}"]), \
+            patch.object(cli_vm, "_checkout", packed.getvalue), redirect_stdout(screen):
         cli_vm._sync_code(just_started)
-    return "copied" in sent, any("lightdm" in command for command in sent)
+    return any("lightdm" in command for command in sent), screen.getvalue()
 
 
-same = hashlib.sha256(b"code").hexdigest()
-check(syncing(True, same + "\n", True) == (False, False),
-      "a machine with this very version is left alone")
-check(syncing(True, "", True) == (True, True),
-      "one just turned on gets this version, and opens it again")
-check(syncing(False, "", False) == (True, False) and syncing(False, "", True) == (False, False),
-      "one already on gets it only while nobody is using isaacli in there")
+OPEN = "import sys, time\nprint({!r}, flush=True)\ntime.sleep(60)\n"
+with tempfile.TemporaryDirectory() as folder:
+    home = Path(folder).resolve()
+    # What the versions before this one left: a plain folder.
+    (home / "isaacli").mkdir()
+    (home / "isaacli" / "leftover.py").touch()
+    versions = home / ".local/lib/isaacli"
+
+    def opened():
+        process = subprocess.Popen([home / "isaacli/isaacli"], stdout=subprocess.PIPE, text=True)
+        return process, process.stdout.readline().strip()
+
+    check(syncing(home, OPEN.format("one"), True)[0]
+          and not (home / "isaacli/leftover.py").exists(),
+          "a machine just turned on gets this version and opens it again")
+    check(syncing(home, OPEN.format("one"), True) == (False, ""),
+          "a machine with this very version is left alone")
+    old, said_old = opened()
+    try:
+        again, said = syncing(home, OPEN.format("two"))
+        new, said_new = opened()
+        new.kill()
+        new.communicate()
+        check((said_old, said_new, again) == ("one", "two", False),
+              "with one open in there, the next one opened is this version")
+        check(old.poll() is None and len(list(versions.iterdir())) == 2
+              and len(said.strip().splitlines()) > 1,
+              "the one open keeps its own files, and the person is told")
+        check(syncing(home, OPEN.format("one"))[1] and "one" in (home / "isaacli/tool_harness/cli.py").read_text(),
+              "going back to a version still open does not touch its files")
+    finally:
+        old.kill()
+        old.communicate()
+    syncing(home, OPEN.format("three"))
+    check(len(list(versions.iterdir())) == 1, "versions nobody uses are deleted")
 
 seed = cli_vm.cloud_init("ssh-ed25519 AAAA isaacli-vm\n")
 check(seed.startswith("#cloud-config\n")

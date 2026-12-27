@@ -9,7 +9,8 @@ while [ -L "$SCRIPT" ]; do
         *) SCRIPT=$SCRIPT_DIR/$LINK ;;
     esac
 done
-ROOT=$(CDPATH= cd -- "$(dirname -- "$SCRIPT")" && pwd)
+# The real folder, since the one named may be a link that changes while this runs.
+ROOT=$(CDPATH= cd -- "$(dirname -- "$SCRIPT")" && pwd -P)
 
 # VS Code and other Flatpak terminals cannot see host programs such as Ollama
 # or bwrap. Run the whole CLI on the host while preserving cwd and arguments.
