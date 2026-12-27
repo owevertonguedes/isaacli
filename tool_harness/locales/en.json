@@ -152,6 +152,7 @@
   "cli.uninstall.cancelled": "Uninstall cancelled.",
   "cli.uninstall.active": "Cannot purge while {count} isaacli session(s) are active. Close them and try again.",
   "cli.uninstall.purged": "Deleted {path}",
+  "cli.uninstall.tool_kept": "Kept: {path}, which isaacli installed, and {record}, which proves it. To remove both: {command}",
   "cli.uninstall.failed": "Could not finish uninstalling isaacli: {error}",
   "cli.uninstall.ollama.warning": "DANGER: this permanently deletes all isaacli data AND Ollama, its service, every downloaded model and ~/.ollama. The clone is the only isaacli component preserved. Type: uninstall ollama",
   "cli.uninstall.ollama.unsupported": "Automatic Ollama removal is currently supported only on Linux.",

@@ -164,6 +164,24 @@ check(active_purge == 1 and purged == 0 and not (purge_bin / "isaacli").exists()
       )) and untouched_clone.exists(),
       "purge blocks active sessions, then removes private state and preserves the clone")
 
+# The record is the only proof isaacli installed llama.cpp. A purge that keeps the
+# program and deletes the proof leaves it impossible to remove or install again.
+tool_root = purge_root / "share" / "llama.cpp"
+tool_root.mkdir(parents=True)
+(purge_config / "kaggle-accounts").mkdir(parents=True)
+(purge_config / "secrets.json").write_text("{}", encoding="utf-8")
+tool_record = purge_config / "llamacpp-install.json"
+tool_record.write_text(json.dumps({"root": str(tool_root)}), encoding="utf-8")
+(purge_config / "kaggle-install.json").write_text(
+    json.dumps({"environment": str(purge_root / "gone")}), encoding="utf-8")
+with redirect_stdout(io.StringIO()) as purge_said:
+    app._uninstall_launcher(
+        purge=True, bin_dir=purge_bin, config_dir=purge_config, data_dirs=[],
+        runtime_dir=purge_runtime, cache_dir=purge_cache)
+check(list(purge_config.iterdir()) == [tool_record]
+      and "--purge --llamacpp" in " ".join(purge_said.getvalue().split()),
+      f"purge keeps only the record of a tool that stays, and says so ({purge_said.getvalue()!r})")
+
 # The default purge includes data left inside the package by old releases.
 # All paths are redirected into this test's temporary tree before removal.
 legacy_purge = purge_root / "legacy-package"

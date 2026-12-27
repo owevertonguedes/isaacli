@@ -118,13 +118,46 @@ def uninstall_launcher(
         if purge:
             for path in purge_dirs:
                 if path.exists():
-                    shutil.rmtree(path)
+                    kept = _purge_folder(path)
                     say(t("cli.uninstall.purged", path=path))
+                    for record, tool in kept.items():
+                        say(t("cli.uninstall.tool_kept", path=tool, record=record,
+                              command=f"{source} uninstall --purge "
+                                      f"--{record.name.partition('-')[0]}"))
             _report_kept_weights()
     except OSError as error:
         say(t("cli.uninstall.failed", error=error))
         return 1
     return 0
+
+
+def _purge_folder(path):
+    """Delete a folder, except the record of a tool that is still installed.
+
+    That record is the only proof isaacli installed the tool. Without it the
+    tool can neither be removed nor installed again over itself.
+    """
+    kept = {}
+    for record in path.glob("*-install.json"):
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+            tool = Path(data.get("root") or data["environment"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            debug.swallowed("installation._purge_folder")
+            continue
+        if tool.exists():
+            kept[record] = tool
+    if not kept:
+        shutil.rmtree(path)
+        return kept
+    for item in path.iterdir():
+        if item in kept:
+            continue
+        if item.is_dir() and not item.is_symlink():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
+    return kept
 
 
 def _report_kept_weights(models_dir=None):
