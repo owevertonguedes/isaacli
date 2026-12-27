@@ -4,13 +4,13 @@
 
 *[Leia em português](README.pt-BR.md)*
 
-Every coding agent reads and edits files. What separates one from another is what happens when it runs a command. Here the user allows a command that writes outside the workspace, and it still cannot:
+Here it gets a failing test, finds the bug, fixes it and runs the test again, with a local model on a 4 GB card:
 
-![The agent asks for permission, the user allows the command, and it still fails with a read-only file system](docs/assets/demo.gif)
+![The agent reads the code, fixes the bug, runs the test again and it passes](docs/assets/demo.gif)
 
-*Recorded with Qwen4-35B-A3B at two bits (UD-IQ2_XS), served through llama.cpp on a GTX 1650 with 4 GB of VRAM and 16 GB of RAM, played back at 2x. The tokens per second belong to that model on that machine, not to isaacli.*
+*Recorded with Qwen4-35B-A3B at two bits (UD-IQ2_XS), served through llama.cpp on a GTX 1650 with 4 GB of VRAM and 16 GB of RAM, played back at 4x. The tokens per second belong to that model on that machine, not to isaacli.*
 
-The permission was given and the command did run: `/etc` is read-only inside the sandbox, so nothing was written. The harness also contradicts the model's own summary whenever a command failed.
+Its commands cannot write outside the project folder, even the ones you approve: inside the sandbox everything else is read-only. When a command fails, isaacli says so itself instead of trusting the model's summary.
 
 ## Quickstart
 

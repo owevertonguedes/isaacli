@@ -4,13 +4,13 @@
 
 *[Read in English](README.md)*
 
-Todo agente de código lê e edita arquivos. O que separa um do outro é o que acontece quando ele executa um comando. Aqui o usuário autoriza um comando que escreve fora do workspace, e mesmo assim ele não consegue:
+Aqui ele recebe um teste que falha, acha o defeito, conserta e roda o teste de novo, com um modelo local numa placa de 4 GB:
 
-![O agente pede permissão, o usuário autoriza, e o comando falha assim mesmo com sistema de arquivos somente leitura](docs/assets/demo.gif)
+![O agente lê o código, conserta o defeito, roda o teste de novo e ele passa](docs/assets/demo.gif)
 
-*Gravado com o Qwen4-35B-A3B a dois bits (UD-IQ2_XS), servido pelo llama.cpp numa GTX 1650 com 4 GB de VRAM e 16 GB de RAM, reproduzido a 2x. Os tokens por segundo são daquele modelo naquela máquina, não do isaacli.*
+*Gravado com o Qwen4-35B-A3B a dois bits (UD-IQ2_XS), servido pelo llama.cpp numa GTX 1650 com 4 GB de VRAM e 16 GB de RAM, reproduzido a 4x. Os tokens por segundo são daquele modelo naquela máquina, não do isaacli.*
 
-A permissão foi dada e o comando rodou: `/etc` é somente leitura dentro do sandbox, então nada foi escrito. O harness também contradiz o resumo do próprio modelo sempre que um comando falha.
+Os comandos dele não escrevem fora da pasta do projeto, nem os que você autoriza: dentro do sandbox todo o resto é somente leitura. Quando um comando falha, o próprio isaacli avisa, em vez de confiar no resumo do modelo.
 
 ## Começando
 
