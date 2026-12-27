@@ -7,6 +7,7 @@ from a fixture, the archive is built by this check, and every path is inside a
 temporary directory, because a removal check that runs against a real home
 directory is a removal check that removes somebody's real files once.
 """
+import http.client
 import io
 import json
 import os
@@ -378,6 +379,47 @@ except llama_cpp.InstallError:
           "an install that could not prove itself records nothing and leaves nothing")
 else:
     check(False, "an install that could not prove itself records nothing and leaves nothing")
+
+# Ctrl+C in the middle, into a directory that was there and empty: files with no
+# record would make every later install refuse the directory.
+stopped_home = root / "stopped-home"
+llama_cpp.install_root(stopped_home).mkdir(parents=True)
+
+
+def interrupted_run(*_args, **_kwargs):
+    raise KeyboardInterrupt
+
+
+try:
+    llama_cpp.install(asset, record_path=root / "stopped-install.json",
+                      home_dir=stopped_home, urlopen_fn=download_urlopen,
+                      run_fn=interrupted_run, cache_dir=root / "cache")
+except KeyboardInterrupt:
+    pass
+check(not llama_cpp.install_root(stopped_home).exists(),
+      "an install stopped by hand leaves nothing for the next one to trip over")
+
+
+class CutShort(io.BytesIO):
+    """A connection that closes before the bytes it promised."""
+    headers = {}
+
+    def read(self, *_args):
+        raise http.client.IncompleteRead(b"{", 100)
+
+
+for what, attempt in (
+        ("release listing", lambda: llama_cpp.available_builds(
+            urlopen_fn=lambda *_a, **_k: CutShort())),
+        ("download", lambda: llama_cpp.download(
+            asset, root / "cut.tar.gz", urlopen_fn=lambda *_a, **_k: CutShort()))):
+    try:
+        attempt()
+        cut = None
+    except Exception as error:  # noqa: BLE001 - the type is what is being checked
+        cut = error
+    check(isinstance(cut, llama_cpp.InstallError),
+          f"a {what} cut short is an install error and not a traceback ({cut!r})")
 
 # A directory with files nobody recorded is refused, and nothing in it is touched.
 foreign_home = root / "foreign-home"

@@ -20,6 +20,7 @@ The separation is the whole point. isaacli must be able to remove what it
 installed without ever reaching into somebody else's store, and a user who
 uninstalls isaacli must keep every model Ollama downloaded for them.
 """
+import http.client
 import json
 import os
 import re
@@ -455,7 +456,7 @@ def download_weight(model, home_dir=None, target_dir=None, progress=None,
         raise DownloadError(f"HTTP {error.code} downloading {url}") from error
     except urllib.error.URLError as error:
         raise DownloadError(str(error.reason)) from error
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise DownloadError(str(error)) from error
     finally:
         try:

@@ -3,6 +3,7 @@
 The curated JSON remains the offline seed and benchmark authority. Live
 discovery can add candidates, but it cannot manufacture quality evidence.
 """
+import http.client
 import json
 import re
 import urllib.error
@@ -87,7 +88,8 @@ def _json_request(url, timeout=DEFAULT_TIMEOUT, urlopen_fn=urllib.request.urlope
         raise DiscoveryError(text(
             "model.discovery.error.request", reason=error.reason, url=url,
         )) from error
-    except (OSError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as error:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError,
+            http.client.HTTPException) as error:
         raise DiscoveryError(text(
             "model.discovery.error.request", reason=error, url=url,
         )) from error
@@ -131,7 +133,7 @@ def _content_length(url, timeout=DEFAULT_TIMEOUT,
         raise DiscoveryError(text(
             "model.discovery.error.size_request", reason=error.reason,
         )) from error
-    except (OSError, TimeoutError) as error:
+    except (OSError, http.client.HTTPException) as error:
         raise DiscoveryError(text(
             "model.discovery.error.size_request", reason=error,
         )) from error
@@ -964,7 +966,7 @@ def quantization_agreement(repo, urlopen_fn=urllib.request.urlopen,
     try:
         with urlopen_fn(request, timeout=timeout) as response:
             markdown = response.read(1024 * 1024).decode("utf-8", errors="replace")
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         debug.note("model_discovery.quantization_agreement", f"{url}: {error}")
         return None, {}
     return parse_agreement_table(markdown)

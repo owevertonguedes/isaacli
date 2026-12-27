@@ -11,6 +11,7 @@ APIs, billed per token, are not, which is why this deploys a server of ours
 instead of pointing at one of those.
 """
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -197,7 +198,7 @@ def vision_file(repo, urlopen_fn=urllib.request.urlopen):
     try:
         with urlopen_fn(urllib.request.Request(url), timeout=30) as response:
             listed = json.load(response).get("siblings") or []
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         debug.note("cli_modal.vision_file", str(error))
         say(t("cli.modal.vision_unknown", reason=error))
         return None

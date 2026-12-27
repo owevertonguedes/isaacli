@@ -1,4 +1,5 @@
 """Guided setup for local Ollama models."""
+import http.client
 import json
 import getpass
 import os
@@ -973,6 +974,8 @@ def _list_api_models(base_url, api_key):
     except urllib.error.URLError as e:
         raise RuntimeError(
             translator().t("api.connect.failed", reason=e.reason)) from e
+    except http.client.HTTPException as e:
+        raise RuntimeError(translator().t("api.connect.failed", reason=e)) from e
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise RuntimeError(translator().t("api.models.invalid_json")) from e
     return sorted(item.get("id") for item in payload.get("data", [])

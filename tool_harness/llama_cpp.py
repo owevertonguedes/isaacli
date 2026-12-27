@@ -12,6 +12,7 @@ and per backend, and the asset names carry both, so the choice of backend is a
 choice among files that already exist rather than a build the user waits on.
 """
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -241,7 +242,8 @@ def _json_request(url, timeout=DEFAULT_TIMEOUT, urlopen_fn=urllib.request.urlope
         raise InstallError(f"HTTP {error.code} from {url}") from error
     except urllib.error.URLError as error:
         raise InstallError(str(error.reason)) from error
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as error:
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError,
+            http.client.HTTPException) as error:
         raise InstallError(str(error)) from error
 
 
@@ -355,7 +357,7 @@ def download(asset, destination, urlopen_fn=urllib.request.urlopen,
         raise InstallError(f"HTTP {error.code} downloading {url}") from error
     except urllib.error.URLError as error:
         raise InstallError(str(error.reason)) from error
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise InstallError(str(error)) from error
     _verify_digest(destination, asset.get("digest"))
     return destination
@@ -897,7 +899,7 @@ def install(asset, record_path=None, home_dir=None,
             "installed them")
     cache = Path(cache_dir) if cache_dir else config.cache_path() / "llama.cpp"
     archive = cache / str(asset.get("name") or "llama.cpp-build")
-    created = not root.exists()
+    created = not root.exists() or not any(root.iterdir())
     try:
         download(asset, archive, urlopen_fn=urlopen_fn)
         executable = extract(archive, root)
@@ -912,7 +914,7 @@ def install(asset, record_path=None, home_dir=None,
             "asset": asset.get("name"),
             "digest": asset.get("digest"),
         }, record_path)
-    except InstallError:
+    except BaseException:  # Ctrl+C too: files with no record block the next try
         if created:
             shutil.rmtree(root, ignore_errors=True)
         raise

@@ -280,7 +280,7 @@ def read_remote_header(url, urlopen_fn, timeout, user_agent,
     is checked against it.
     """
     import io
-    import urllib.error
+    import http.client
     import urllib.request
 
     request = urllib.request.Request(url, headers={
@@ -289,7 +289,7 @@ def read_remote_header(url, urlopen_fn, timeout, user_agent,
         with urlopen_fn(request, timeout=timeout) as response:
             span = response.headers.get("Content-Range") or ""
             body = response.read(limit)
-    except (urllib.error.URLError, OSError, TimeoutError) as error:
+    except (OSError, http.client.HTTPException) as error:
         raise GGUFError(f"could not read the header from {url}: {error}") from error
     total = span.rpartition("/")[2]
     if not total.isdigit():
