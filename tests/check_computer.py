@@ -337,6 +337,7 @@ def turning_on(free, answer, wanted=12288):
         return subprocess.CompletedProcess(command, 0, text, "")
 
     with patch.object(cli_vm, "_run", libvirt), patch.object(cli_vm, "_wait"), \
+            patch.object(cli_vm, "exists", lambda: True), \
             patch.object(cli_vm.hardware, "ram_available_mb", lambda: free), \
             patch("builtins.input", lambda _prompt: answer), \
             redirect_stdout(io.StringIO()):
