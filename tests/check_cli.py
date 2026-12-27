@@ -1088,6 +1088,22 @@ check("**" not in markdown and "```" not in markdown
       and "\x1b[2J" not in markdown and "https://example.test" in markdown,
       "common Markdown gets styled and the model's control codes are stripped")
 
+# A marker taken out of code shows a different program: `a * b` read `a b`.
+for written, shown in (
+        ("use `total * (1 - d / 100)` now", "use total * (1 - d / 100) now"),
+        ("`__init__`, `**kw` and `*args`", "__init__, **kw and *args"),
+        ("call __init__ with *args and **kw", "call __init__ with *args and **kw"),
+        ("2 * 3 * 4 and 2**8 and a*b*c", "2 * 3 * 4 and 2**8 and a*b*c"),
+        ("an open ` and a lone * stay", "an open ` and a lone * stay"),
+        ("- **bold `x*y` still** *it* ~~no~~", "• bold x*y still it no"),
+        ("ends with **", "ends with **")):
+    seen = re.sub(r"\x1b\[[0-9;]*m", "",
+                  app._format_markdown_terminal(written, colors=True, width=90))
+    check(seen == shown, f"{written!r} is shown as {shown!r} (got {seen!r})")
+check(app._format_markdown_terminal("**a `b` c**", colors=True, width=90)
+      == "\033[1ma \033[38;5;81mb\033[0m\033[1m c\033[0m",
+      "bold goes on after the code inside it")
+
 # A terminal wraps on the column, so it cuts words in half. What is checked
 # here is the visible result: no rendered line goes past the width, and no word
 # is split, which is the defect that was on screen.

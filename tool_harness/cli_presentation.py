@@ -63,34 +63,48 @@ def _terminal_safe_text(text):
     )
 
 
+INLINE_STYLES = {"**": "\033[1m", "~~": "\033[9m", "*": "\033[3m"}
+
+
 def _markdown_inline(text, colors=True):
-    """Render the most common inline Markdown subset LLMs emit."""
+    """Render the most common inline Markdown subset LLMs emit.
+
+    A marker is only taken out of the text when it surely is one. What stands
+    between backticks is code and is shown as written, `2 * 3` is a product, and
+    `__init__` is a name: dropping those characters shows a different program.
+    """
     if not colors:
         return text
     out = []
     i = 0
-    styles = {"bold": False, "italic": False, "strike": False, "code": False}
-
-    def toggle(name, ansi):
-        styles[name] = not styles[name]
-        return ansi if styles[name] else ANSI["reset"]
+    active = []
 
     while i < len(text):
-        if text.startswith("**", i) or text.startswith("__", i):
-            out.append(toggle("bold", "\033[1m"))
-            i += 2
-            continue
-        if text.startswith("~~", i):
-            out.append(toggle("strike", "\033[9m"))
-            i += 2
-            continue
         if text[i] == "`":
-            out.append(toggle("code", "\033[38;5;81m"))
-            i += 1
-            continue
-        if text[i] == "*":
-            out.append(toggle("italic", "\033[3m"))
-            i += 1
+            end = text.find("`", i + 1)
+            if end > i + 1:
+                out.append("\033[38;5;81m" + text[i + 1:end] + ANSI["reset"]
+                           + "".join(INLINE_STYLES[mark] for mark in active))
+                i = end + 1
+                continue
+        mark = next((mark for mark in INLINE_STYLES if text.startswith(mark, i)), None)
+        if mark:
+            after = i + len(mark)
+            if mark in active and not text[i - 1].isspace():
+                active.remove(mark)
+                out.append(ANSI["reset"]
+                           + "".join(INLINE_STYLES[other] for other in active))
+                i = after
+                continue
+            closes = re.search(rf"(?<=\S){re.escape(mark)}(?!\w)", text[after:])
+            if (mark not in active and closes and not text[after].isspace()
+                    and not re.match(r"\w", text[i - 1:i])):
+                active.append(mark)
+                out.append(INLINE_STYLES[mark])
+                i = after
+                continue
+            out.append(mark)
+            i = after
             continue
         if text[i] == "[":
             label_end = text.find("](https://", i)
@@ -107,7 +121,7 @@ def _markdown_inline(text, colors=True):
                     continue
         out.append(text[i])
         i += 1
-    if any(styles.values()):
+    if active:
         out.append(ANSI["reset"])
     return "".join(out)
 
