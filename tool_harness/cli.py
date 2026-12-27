@@ -740,7 +740,11 @@ class IsaacCLI(SessionsMixin, CommandsMixin, ConfigMixin, OllamaMixin,
         asked_for_mutation = _asks_for_mutation(request) and not computer.active
         if computer.active:
             # The model may have been changed since the last question.
+            could_see = computer.vision
             computer.enable(self.provider.get("vision"))
+            if computer.vision != could_see:
+                self.history[0] = _build_history(
+                    self.workspace, self.workspace_instructions)[0]
             if not computer.vision:
                 for message in self.history:
                     message.pop("_image", None)

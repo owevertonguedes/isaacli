@@ -84,6 +84,8 @@ check(all(name in tools.IMPLS for name in offered()), "every tool offered can be
 computer.enable(False)
 check("shell" in offered() and not {"screenshot", "mouse", "keyboard"} & offered(),
       "a model that cannot see is not offered the screen")
+check("mouse" not in tools.IMPLS,
+      "and a call to it from the older conversation is refused")
 computer.enable(True)
 check(len(offered()) == len(tools.SCHEMA), "enabling twice offers each tool once")
 
@@ -93,6 +95,10 @@ result = tools.execute("shell", json.dumps({"cmd": "echo a | tr a b; exit 3"}))
 check("\nb\n" in result and result.endswith("(exit code: 3)"),
       "a pipe runs and the exit code comes back")
 check(not cli._changing_tool_succeeded("shell", "", result), "a non-zero exit is a failure")
+result = computer.shell("echo FIRST; timeout 0.5 python3 -u -c 'for i in range(10**7): "
+                        "print(i)' & sleep 0.15; echo STARTED")
+check("\nFIRST\n" in result,
+      "a program printing in the background does not write over what came before it")
 started = time.monotonic()
 result = computer.shell("sleep 8 &")
 check(time.monotonic() - started < 5 and "(exit code: 0)" in result,
@@ -241,6 +247,43 @@ taken = json.loads(handed[-1])
 check(list(taken["config.json"]["profiles"]) == ["seeing"]
       and taken["secrets.json"] == {"modal": "secret of modal"},
       "only the chosen profile and its own key go into the machine")
+
+asked = []
+real_in, computer._in_browser = computer._in_browser, lambda work: asked.append(work)
+opened = []
+
+
+class Tab:
+    def bring_to_front(self):
+        pass
+
+    def goto(self, url, **_keywords):
+        opened.append(url)
+
+
+for address in ("example.com/?next=http://other.org", "localhost:8000/x", "about:blank",
+                "http://a.b", "data:text/html,hi", "127.0.0.1:3000"):
+    computer.browser_open(address)
+    asked.pop()(Tab())
+computer._in_browser = real_in
+check(opened == ["https://example.com/?next=http://other.org", "http://localhost:8000/x",
+                 "about:blank", "http://a.b", "data:text/html,hi", "http://127.0.0.1:3000"],
+      f"an address gets the scheme it is missing, and only then ({opened})")
+
+# The instructions name the tools, so they follow a model that stops seeing.
+computer.enable(True)
+session = cli.IsaacCLI("m", root, 4, autostart_ollama=False,
+                       config_file=root / "session-config.json")
+session.history[0]["content"] += "old"
+session.provider = {**session.provider, "vision": False}
+session.ensure_ollama = lambda *_a, **_k: True
+real_agent_run, cli.agent.run = cli.agent.run, lambda *_a, **_k: {"final": "ok"}
+with redirect_stdout(io.StringIO()):
+    session.ask("hello")
+cli.agent.run = real_agent_run
+check(computer.BLIND_KNOWLEDGE in session.history[0]["content"]
+      and "screenshot" not in session.history[0]["content"],
+      "a model that cannot see is told so, even in a conversation already open")
 
 with tarfile.open(fileobj=io.BytesIO(cli_vm._checkout())) as archive:
     inside = archive.getnames()

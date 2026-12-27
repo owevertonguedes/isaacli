@@ -9,12 +9,12 @@ ones keep every layer of execution.py.
 The person watching shares this desktop. The browser is a window they see and
 can use, and the terminal is the one the conversation happens in.
 """
-import atexit
 import base64
 import functools
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -25,6 +25,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import config
 import context_budget
 import debug
 import pydeps
@@ -160,16 +161,16 @@ def shell(cmd, timeout=DEFAULT_TIMEOUT):
                 process.wait()
         limit = context_budget.bytes_for("command_output")
         half = limit // 2
-        size = output.seek(0, os.SEEK_END)
-        output.seek(0)
+        # pread, because the offset is shared: a program left in the background
+        # is still writing here, and moving it made it write over the start.
+        size = os.fstat(output.fileno()).st_size
         if size <= limit:
-            text = output.read()
+            text = os.pread(output.fileno(), size, 0)
         else:
-            text = output.read(half)
-            output.seek(size - half)
-            text += (f"\n[... {size - 2 * half} bytes left out; send the output "
-                     "to a file and read the part you need ...]\n"
-                     .encode() + output.read(half))
+            text = (os.pread(output.fileno(), half, 0)
+                    + f"\n[... {size - 2 * half} bytes left out; send the output "
+                      "to a file and read the part you need ...]\n".encode()
+                    + os.pread(output.fileno(), half, size - half))
     text = text.decode("utf-8", "replace").rstrip()
     ending = (f"(exit code: {code})" if code is not None else
               f"TIMED OUT after {timeout}s and was killed. Pass a larger `timeout`, "
@@ -286,7 +287,7 @@ READ_PAGE = """([start, room]) => {
     else if (e.type === 'password') state = e.value ? ' (filled)' : '';
     else if (e.tagName === 'SELECT') state = ' options: '
       + [...e.options].slice(0, 25).map(o => (o.selected ? '*' : '') + o.text.trim()).join(' | ');
-    else if ('value' in e && e.value && e.tagName !== 'BUTTON') state = ' = ' + JSON.stringify(e.value.slice(0, 80));
+    else if ('value' in e && e.value && e.tagName !== 'BUTTON') state = ' = ' + JSON.stringify(String(e.value).slice(0, 80));
     if (e.disabled) state += ' (disabled)';
     out.push(`[${id}] ${kind} ${JSON.stringify(name)}${state}`);
   }
@@ -404,8 +405,9 @@ def _in_browser(work):
 
 
 def browser_open(url, new_tab=False):
-    if "://" not in url and not url.startswith("about:"):
-        url = "https://" + url
+    if not re.match(r"(?i)[a-z][\w+.-]*://|(?:about|data|chrome|view-source):", url):
+        scheme = "http" if config.is_local_endpoint("http://" + url) else "https"
+        url = f"{scheme}://{url}"
 
     def work(page):
         if new_tab:
@@ -442,16 +444,6 @@ def browser_type(element, text, enter=False):
             target.press("Enter")
             page.wait_for_timeout(700)
     return _in_browser(work)
-
-
-@atexit.register
-def _leave_browser():
-    """Let go of Chrome without closing it: the window belongs to the desktop."""
-    if "driver" in _session:
-        try:
-            _worker.submit(_session["driver"].stop).result(timeout=5)
-        except Exception:
-            debug.swallowed("computer._leave_browser")
 
 
 # --- what the model is offered -------------------------------------------------
@@ -522,7 +514,7 @@ def enable(sees):
         item["function"]["name"] for item in SCREEN}
     tools.SCHEMA[:] = [item for item in tools.SCHEMA
                        if item["function"]["name"] not in replaced] + offered
-    for name in ("run_command", "fetch_url"):
+    for name in replaced:
         tools.IMPLS.pop(name, None)
     tools.IMPLS.update({name: globals()[name] for name in names})
     active, vision = True, bool(sees)
