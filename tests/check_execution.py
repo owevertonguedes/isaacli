@@ -301,6 +301,40 @@ check(find_target.read_text() == "do not delete me\n",
 check(not denied(execution.run_command("find . -name '*.py'")),
       "a normal find (searching only) still works")
 
+print("\n=== 5c. the line that runs is the line that was read ===")
+(root / "latin1.txt").write_bytes("caf\xe9\n".encode("latin-1"))
+(root / "marks.txt").write_text("foo#bar\na | b\n")
+check("caf" in execution.run_command("cat latin1.txt"),
+      "a file that is not UTF-8 is shown, and does not end the program")
+check("foo#bar\n(exit" in execution.run_command("grep foo#bar marks.txt"),
+      "a # inside a word does not drop the rest of the line")
+check("a | b\n(exit" in execution.run_command('grep "|" marks.txt'),
+      "a quoted operator is text to look for")
+for attempt in ["ls marks.txt 2>&1", "ls\nrm marks.txt", "ls $HOME",
+                "ls `echo x`", "ls &> marks.txt", "gh auth status -t",
+                "gh auth status -at", "gh auth status --show-token=true"]:
+    check(denied(execution.run_command(attempt)), f"refused: {attempt!r}")
+for attempt in ['rm "$(echo marks.txt)"', "rm 'a`b'", 'rm "`echo marks.txt`"']:
+    check(denied(execution.run_command(attempt)),
+          f"quoting does not go around the allowlist: {attempt!r}")
+check((root / "marks.txt").read_text() == "foo#bar\na | b\n", "and nothing was touched")
+execution.run_command("touch one.tmp\ntouch two.tmp", authorized=True)
+check((root / "one.tmp").exists() and (root / "two.tmp").exists()
+      and not (root / "touch").exists(), "an approved second line runs as one")
+execution.run_command("rm *.tmp", authorized=True)
+check(not list(root.glob("*.tmp")), "an approved pattern is expanded")
+check("x 2>&1" not in execution.run_command(
+    "python3 -c 'import sys; print(sys.argv)' x 2>&1", authorized=True).split("\n", 1)[1],
+      "an approved redirection is not an argument")
+check("(exit code: 0)" in execution.run_command("cat"),
+      "a command that reads the keyboard gets the end of the input at once")
+own = root / "own_identity"
+subprocess.run(["git", "init", "-q", str(own)], check=True)
+for key, value in (("name", "Project Name"), ("email", "project@example.invalid")):
+    subprocess.run(["git", "-C", str(own), "config", f"user.{key}", value], check=True)
+check(execution._git_identity(own) == ("Project Name", "project@example.invalid"),
+      "a commit carries the identity of the repository it is made in")
+
 print("\n=== 6. off the allowlist ===")
 for attempt in ["curl http://example.com", "wget something", "sh", "bash -c ls",
                 "sudo ls", "pip install requests", "nc -l 1234"]:

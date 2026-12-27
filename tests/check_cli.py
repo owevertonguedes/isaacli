@@ -892,6 +892,8 @@ check(app._destructive_command("rm notes.txt")
 check(app._destructive_command("cat notes.txt && rm -rf .")
       and app._destructive_command("ls; git push --force")
       and app._destructive_command("ls &&(rm x)")
+      and app._destructive_command("ls\nrm -rf src")
+      and app._destructive_command("# tidy up\nrm -rf src")
       and not app._destructive_command("cat notes.txt | head")
       and not app._destructive_command("grep 'a; rm b' notes.txt"),
       "a destructive command is recognised anywhere in the line, and not inside quotes")

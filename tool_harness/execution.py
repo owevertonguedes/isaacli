@@ -169,7 +169,11 @@ CGROUP_MEMORY_SWAP_MAX = "0"
 CGROUP_TASKS_MAX = "256"
 CGROUP_CPU_QUOTA = "800%"
 
-OPERATORS = {"|", "||", ">", ">>", "<", "<<", "&&", "&", ";", ";;", "(", ")", "$"}
+# What a shell would act on, looked for outside quotes: an operator, a second
+# line, a substitution, a variable, or a variable set for one command.
+QUOTED = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+SHELL_SYNTAX = re.compile(r"[();<>|&]+|`|\$[\w({]|\n|^\w+=")
+GLOB = re.compile(r"[*?\[]|(?:^|\s)~")
 
 # Deliberately short. Every entry needs a reason to be here.
 ALLOWED = {
@@ -219,22 +223,27 @@ class LineDenied(Denied):
     """Refused for what this line does, whatever program it starts with."""
 
 
-def _git_global_config(key):
+def _git_config(key, root):
     try:
         r = subprocess.run(
-            ["git", "config", "--global", "--get", key],
+            ["git", "-C", str(root), "config", "--get", key],
             capture_output=True, text=True, timeout=3, check=False,
         )
     except Exception:
-        debug.swallowed("execution._git_global_config")
+        debug.swallowed("execution._git_config")
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def _git_identity():
-    """Commit identity inherited from the host, without exposing the real HOME."""
-    name = _git_global_config("user.name") or os.environ.get("USER") or "Isaac"
-    email = _git_global_config("user.email") or f"{name.lower().replace(' ', '.')}@localhost"
+def _git_identity(root):
+    """The identity git would use in `root`, without exposing the real HOME.
+
+    Asked of the repository, not of the global file: what is exported to the
+    jail wins over the repository's own configuration, so a project with its own
+    name and address was getting commits signed with the global ones.
+    """
+    name = _git_config("user.name", root) or os.environ.get("USER") or "Isaac"
+    email = _git_config("user.email", root) or f"{name.lower().replace(' ', '.')}@localhost"
     return name, email
 
 
@@ -966,23 +975,32 @@ def review(cmd, authorized=False):
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
+        # A `#` inside a word is part of it (`foo#bar`, `#egg=`). Left to its
+        # default, the reader dropped the rest of the line without a word.
+        lex.commenters = ""
         parts = list(lex)
     except ValueError as e:
         raise Denied(f"could not read the command (unclosed quotes?): {e}")
     if not parts:
         raise Denied("empty command")
 
-    # Shell operators as a LOOSE token: `ls;` used to become a "program" called
-    # 'ls;'. Handing them to execve as literal arguments would silently run
-    # something other than what was asked, so unapproved they are refused.
-    shell_syntax = [p for p in parts if p in OPERATORS or "`" in p]
+    # Shell syntax outside quotes. Handing it to execve as literal arguments
+    # would silently run something other than what was asked (`2>&1` became three
+    # arguments, a second line became more of them), so unapproved it is refused.
+    # Quoted, it is text the program is looking for, and there is no shell here
+    # to act on it.
+    bare = QUOTED.sub("x", cmd.strip())
+    shell_syntax = SHELL_SYNTAX.search(bare)
     if shell_syntax and not authorized:
         raise LineDenied(
-            f"'{shell_syntax[0]}' does not run without asking: commands run "
+            f"{shell_syntax[0]!r} does not run without asking: commands run "
             f"without a shell, so there is no pipe, redirection or chaining. "
             f"Send one command per call, or ask the user, who can approve this "
             f"line as it is.")
-    if shell_syntax:
+    # An approved pattern is one the user expects to see expanded. git reads its
+    # own patterns and gh has none, only addresses with a `?` in them.
+    if authorized and (shell_syntax or "`" in cmd or "$(" in cmd or (
+            parts[0] not in ("git", "gh") and GLOB.search(bare))):
         # Approved: the user read this exact line, operators included, and said
         # yes. Handing it to `sh -c` INSIDE the jail is what they asked for, and
         # it hides nothing: the string that runs is the string they read. The
@@ -1053,9 +1071,13 @@ def review(cmd, authorized=False):
                 "this gh operation is not read-only, so it does not run on its "
                 "own. Ask the user: they can approve it. "
                 f"Queries that need no approval: {allowed}")
-        forbidden_flags = set(parts) & GH_FORBIDDEN_FLAGS
+        # `--show-token=true`, and the short forms, alone or bundled (`-at`).
+        forbidden_flags = {
+            part for part in parts[3:]
+            if part.split("=")[0] in GH_FORBIDDEN_FLAGS
+            or re.match(r"-[a-z]*[tw]", part)}
         if forbidden_flags:
-            raise Denied(
+            raise LineDenied(
                 "gh flag not allowed in this query: "
                 + ", ".join(sorted(forbidden_flags)))
 
@@ -1198,7 +1220,7 @@ def build_bwrap(argv, root, network=False, seccomp_fd=None):
     is spawned, or bwrap fails to read it.
     """
     real, links = _system_binaries()
-    git_name, git_email = _git_identity()
+    git_name, git_email = _git_identity(root)
     # --clearenv FIRST, and before every --setenv below, which is the order
     # bwrap needs: it drops the whole inherited environment and keeps only what
     # is set after it. Without this the jail inherited isaacli's own environment,
@@ -1410,7 +1432,12 @@ def run_command(cmd: str, authorized=False) -> str:
             line = cgroup_prefix + line
         proc = subprocess.Popen(
             line,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            # Nobody is typing for the command: with ours, a bare `cat` waited for
+            # the timeout or ate the next question.
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            # A Latin-1 file is still a file: strict decoding ended the program.
+            text=True, encoding="utf-8", errors="replace",
             start_new_session=True,   # own group: lets us kill child and grandchild
             # The FD survives the systemd-run scope in between, verified on
             # this machine; without this it would be closed before bwrap.

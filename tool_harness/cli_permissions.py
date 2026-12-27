@@ -69,14 +69,15 @@ def _destructive_command(cmd):
 def _line_commands(cmd):
     """Every command of a line, split where the shell would start another one."""
     try:
-        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars="();<>|&\n")
         lexer.whitespace_split = True
+        lexer.whitespace, lexer.commenters = " \t\r", ""
         words = list(lexer)
     except ValueError:
         return []
     commands = [[]]
     for word in words:
-        if word and set(word) <= set(";&|()"):
+        if word and set(word) <= set(";&|()\n"):
             commands.append([])
         else:
             commands[-1].append(word)
