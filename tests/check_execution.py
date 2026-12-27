@@ -861,6 +861,16 @@ out = execution.run_command("""python3 -c "print('x'*100000)" """)
 check(len(out) <= execution.OUTPUT_LIMIT + 200, f"output truncated (it has {len(out)})")
 check("truncated" in out, "the output SAYS it was truncated, it does not truncate silently")
 
+out = execution.run_command(
+    """python3 -c "import sys; print('first'); print('x'*100000); print('last'); sys.exit(7)" """)
+check("first" in out and "\nlast\n" in out and "(exit code: 7)" in out,
+      f"a cut output keeps its start, its end and the exit code ({out[-60:]!r})")
+import cli  # noqa: E402
+noted = "$ true\n(exit code: 0)\nNOTE: one thing.\nNOTE: another."
+check(cli._exit_code(noted) == 0 and cli._exit_code(noted.replace(": 0", ": 3")) == 3
+      and cli._exit_code("(exit code: 0)\nand then text") is None,
+      "a note after the exit code does not hide it")
+
 print("\n=== 10b. cgroup ceilings: by effect, never by message ===")
 # The doctrine this file already follows: a memory hog must actually die of
 # OOM and a fork loop must actually be blocked, not merely produce a refusal

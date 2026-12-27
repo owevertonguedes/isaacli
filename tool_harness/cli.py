@@ -175,7 +175,7 @@ def _changing_tool_succeeded(name, _args, result):
 
 
 def _exit_code(result):
-    m = re.search(r"\(exit code: (-?\d+)\)\s*$", result.strip())
+    m = re.search(r"\(exit code: (-?\d+)\)(?:\nNOTE: .*)*$", result.strip())
     return int(m.group(1)) if m else None
 
 

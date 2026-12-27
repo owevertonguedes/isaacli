@@ -1467,7 +1467,15 @@ def run_command(cmd: str, authorized=False) -> str:
     if err.strip():
         parts.append("--- stderr ---")
         parts.append(err.rstrip("\n"))
-    parts.append(f"(exit code: {code})")
+    body = "\n".join(parts)
+    limit = context_budget.bytes_for("command_output")
+    if len(body) > limit:
+        # The middle goes: an error is at the end, and the start says what ran.
+        half = limit // 2
+        body = (f"{body[:half]}\n… (truncated {len(body) - 2 * half} characters) …\n"
+                f"{body[-half:]}")
+    # After the cut, never inside it: what follows is how the command ended.
+    parts = [body, f"(exit code: {code})"]
     # Before the layer notices, because this one is about the command the user
     # just ran, not about the machine's configuration.
     if code != 0:
@@ -1485,13 +1493,7 @@ def run_command(cmd: str, authorized=False) -> str:
             f"NOTE: the seccomp filter is x86_64-only and this machine is "
             f"{platform.machine()}, so this command ran without it. The other "
             f"sandbox layers still applied.")
-    text = "\n".join(parts)
-
-    limit = context_budget.bytes_for("command_output")
-    if len(text) > limit:
-        cut = len(text) - limit
-        text = text[:limit] + f"\n… (truncated {cut} characters)"
-    return text
+    return "\n".join(parts)
 
 
 SCHEMA = {
