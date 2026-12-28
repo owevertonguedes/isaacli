@@ -207,6 +207,26 @@ assert "".join(thoughts) == "Let me think.", thoughts
 assert thought_msg["content"] == "Done." and answer == ["Done."], (thought_msg, answer)
 print("AGENT THINKING OK: reasoning_content reaches on_thinking, not the answer")
 
+# A local server says how far it has read, and only a local one is asked to.
+asked, read = [], []
+def _reading_server(req, timeout=0):
+    asked.append("return_progress" in json.loads(req.data))
+    return Response(
+        b'data: {"choices":[{"delta":{"role":"assistant","content":null}}],'
+        b'"prompt_progress":{"total":900,"cache":0,"processed":512}}\n\n'
+        b'data: {"choices":[{"delta":{"content":"Done."}}]}\n\n'
+        b'data: [DONE]\n\n')
+try:
+    agent.urllib.request.urlopen = _reading_server
+    for url in ("http://127.0.0.1:8081/v1", "https://api.example.test/v1"):
+        agent.call_stream_api(
+            "m", [{"role": "user", "content": "hi"}], api_key="k", base_url=url,
+            on_reading=lambda done, total: read.append((done, total)))
+finally:
+    agent.urllib.request.urlopen = original
+assert asked == [True, False] and read[0] == (512, 900), (asked, read)
+print("AGENT READING OK: a local server reports how much it has read")
+
 api_capture.clear()
 original = agent.urllib.request.urlopen
 try:

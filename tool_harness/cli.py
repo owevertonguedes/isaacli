@@ -532,6 +532,12 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
         # We keep the whole step buffered so we do not break Markdown markers
         # (for example ** and ```) that can arrive split across several tokens.
 
+    def _reading_progress(self, done, total):
+        """How much of the conversation a local model has read before it writes."""
+        if self._working_visible and self._first_token_at is None:
+            line = t("cli.working.reading", done=done, total=total)
+            print("\r\033[2K" + _color(line, "dim"), end="", flush=True)
+
     def _generation_progress(self, chunk):
         """Show an approximate live rate for every kind of generated output.
 
@@ -746,6 +752,7 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
                     verbose=False,
                     on_token=self._token,
                     on_progress=self._generation_progress,
+                    on_reading=self._reading_progress,
                     on_tool_before=self._tool_before,
                     on_tool=self._tool_after,
                     on_working=self._show_working,

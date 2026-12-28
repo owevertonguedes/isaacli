@@ -665,7 +665,7 @@ def _raise_cut_stream(ended):
 def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                     on_token=None, tools_schema=None, thinking=None,
                     api_key=None, base_url=None, on_progress=None, seed=None,
-                    max_output_tokens=None, on_thinking=None):
+                    max_output_tokens=None, on_thinking=None, on_reading=None):
     if not base_url:
         raise RuntimeError("API endpoint missing; use /setup")
     if not api_key and not config.is_local_endpoint(base_url):
@@ -673,6 +673,10 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
     payload = {"model": model, "messages": _messages_for_openai(messages),
                "temperature": temperature, "stream": True,
                "stream_options": {"include_usage": True}}
+    if on_reading and config.is_local_endpoint(base_url):
+        # A llama.cpp extension. On a computer of one's own, reading the
+        # conversation takes long enough to look like nothing is happening.
+        payload["return_progress"] = True
     if max_output_tokens:
         payload["max_tokens"] = int(max_output_tokens)
     if seed is not None:
@@ -718,6 +722,9 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
             _raise_stream_error(data)
             if data.get("usage"):
                 usage = _usage_openai(data)
+            reading = data.get("prompt_progress")
+            if on_reading and isinstance(reading, dict) and reading.get("total"):
+                on_reading(int(reading.get("processed") or 0), int(reading["total"]))
             choices = data.get("choices") or []
             if not choices:
                 continue
@@ -1144,7 +1151,8 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
         on_thinking=None, num_ctx=None, require_change=False,
         is_changing_tool=None, changing_tool_succeeded=None, on_progress=None,
         temperature=0.0, seed=None, on_context_note=None,
-        on_context_pressure=None, manage_context=True, max_output_tokens=None):
+        on_context_pressure=None, manage_context=True, max_output_tokens=None,
+        on_reading=None):
     """on_token(chunk): text streaming.
     on_tool_before(name, args): BEFORE running. If it returns a string, that
       string replaces the tool execution (used by the CLI to approve/deny
@@ -1228,7 +1236,7 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
                     api_key=(provider or {}).get("api_key"),
                     base_url=(provider or {}).get("base_url"),
                     on_progress=on_progress, temperature=temperature, seed=seed,
-                    on_thinking=on_thinking, **output_kw)
+                    on_thinking=on_thinking, on_reading=on_reading, **output_kw)
             if provider_kind == "openai_compatible":
                 return call_api(
                     model, msgs, use_tools=use_tools, tools_schema=schema,

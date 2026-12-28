@@ -1327,6 +1327,14 @@ check(all(line.startswith("\033[1m") for line in split_bold[1:2])
 out = io.StringIO()
 with redirect_stdout(out):
     cli._show_working()
+    cli._reading_progress(512, 900)
+check("512" in out.getvalue() and "900" in out.getvalue(),
+      "the status line says how much of the conversation was read")
+cli._working_visible = False
+
+out = io.StringIO()
+with redirect_stdout(out):
+    cli._show_working()
     cli._first_token_at = time.monotonic() - 1
     # Through the callback the session actually hands to `agent.run`. There was
     # a second one next to it, taking a thought and forwarding it here, that no
@@ -1344,8 +1352,9 @@ with redirect_stdout(out):
     cli._show_working()
     cli._first_token_at = time.monotonic() - 1
     cli._generation_progress('{"path":"page.html","content":"generated"}')
+    cli._reading_progress(900, 900)
 rendered = out.getvalue()
-check(rendered.count("\n") == 1 and "tok/s" in rendered
+check(rendered.count("\n") == 1 and "tok/s" in rendered and "900" not in rendered
       and 'page.html' not in rendered and 'generated' not in rendered,
       "consecutive model steps reuse one live status line and tool arguments update it privately")
 
