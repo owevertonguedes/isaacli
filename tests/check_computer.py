@@ -233,21 +233,79 @@ for wanted, stored in (("local", data), (None, {"profiles": {"local": local}})):
     check(stopped, f"a model on this computer is refused ({wanted or 'the only one'})")
 
 handed = []
-real = (config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout)
+real = (config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout, cli_vm._holds_a_card)
 config.load = lambda *a: data
 config.load_secret = lambda name, *a: f"secret of {name}"
 cli_vm._ssh = lambda *command: ["true"]
-cli_vm._checkout = lambda: b""
+cli_vm._checkout, cli_vm._holds_a_card = lambda: b"", lambda: False
 subprocess.run = lambda command, **k: (
     handed.append(k.get("input")) or subprocess.CompletedProcess(command, 0, "", ""))
 with redirect_stdout(io.StringIO()):
     cli_vm.update("seeing")
 subprocess.run = real_run
-config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout = real
-taken = json.loads(handed[-1])
-check(list(taken["config.json"]["profiles"]) == ["seeing"]
-      and taken["secrets.json"] == {"modal": "secret of modal"},
+(config.load, config.load_secret, cli_vm._ssh, cli_vm._checkout,
+ cli_vm._holds_a_card) = real
+taken = next(json.loads(item) for item in handed if item and b"config.json" in str(item).encode())
+check(list(taken["config.json"][1]["profiles"]) == ["seeing"]
+      and taken["secrets.json"][1] == {"modal": "secret of modal"},
       "only the chosen profile and its own key go into the machine")
+
+# The model used here goes in with its server and its weights, by the real commands.
+with tempfile.TemporaryDirectory() as folder:
+    pc, inside = Path(folder, "pc"), Path(folder, "inside")
+    ours = pc / ".local/share/isaacli"
+    for name in ("engine/server", "engine/lib/x.so", "models/a[1]-00001-of-00002.gguf",
+                 "models/a[1]-00002-of-00002.gguf", "vm/key", "cli_sessions/private.jsonl"):
+        (ours / name).parent.mkdir(parents=True, exist_ok=True)
+        (ours / name).write_text(name)
+    inside.mkdir()
+    weights = str(ours / "models/a[1]-00001-of-00002.gguf")
+    here = {"default_profile": "mine", "language": "pt-BR", "profiles": {"mine": {
+        "base_url": "http://127.0.0.1:1/v1", "weights": weights, "autostart": {
+            "cmd": [str(ours / "engine/server"), "-m", weights, "-dev", "Vulkan1"]}}}}
+
+    def bringing(card=True):
+        screen = io.StringIO()
+        shell = {"cwd": inside, "env": {**os.environ, "HOME": str(inside)}, "check": False}
+        with patch.object(config, "load", lambda *a: here), \
+                patch.object(cli_vm.Path, "home", lambda: pc), \
+                patch.object(cli_vm.local_models, "data_dir", lambda *a: ours), \
+                patch.object(cli_vm, "_holds_a_card", lambda: card), \
+                patch.object(cli_vm, "_network_card", lambda: "aa"), \
+                patch.object(cli_vm, "_run"), \
+                patch.object(cli_vm, "_ssh", lambda c: [
+                    "env", f"HOME={inside}", "bash", "-c", c]), \
+                patch.object(cli_vm, "_guest", lambda c, **k: subprocess.run(
+                    ["bash", "-c", c], capture_output=True, text=True,
+                    **{**shell, **k})), redirect_stdout(screen):
+            return cli_vm._sync_model(), screen.getvalue()
+
+    changed, _said = bringing()
+    there = inside / ".local/share/isaacli"
+    came = sorted(str(p.relative_to(there)) for p in there.rglob("*") if p.is_file())
+    check(changed and len(came) == 4 and not (there / "vm").exists()
+          and not (there / "cli_sessions").exists(),
+          f"the server and every part of the weights go in, and nothing else: {came}")
+    stored = inside / ".config/isaacli/config.json"
+    copied = json.loads(stored.read_text())
+    command = copied["profiles"]["mine"]["autostart"]["cmd"]
+    check(copied["default_profile"] == "mine" and "-dev" not in command
+          and command[0] == "/home/isaac/.local/share/isaacli/engine/server"
+          and str(pc) not in stored.read_text(),
+          "the profile points at the machine's own folders and card")
+    check(bringing() == (False, ""), "the same model is not copied twice")
+    (ours / "engine/server").write_text("SERVER newer")
+    copied["profiles"]["theirs"] = {"model": "x"}
+    copied["default_profile"] = "theirs"
+    stored.write_text(json.dumps(copied))
+    check(bringing()[0] and "theirs" in json.loads(stored.read_text())["profiles"]
+          and json.loads(stored.read_text())["default_profile"] == "mine"
+          and (there / "engine/server").read_text() == "SERVER newer",
+          "the model used here wins, and what was configured inside is kept")
+    before = stored.read_text()
+    changed, said = bringing(card=False)
+    check(not changed and "mine" in said and stored.read_text() == before,
+          "without a card the machine keeps its model, and the person is told")
 
 asked = []
 real_in, computer._in_browser = computer._in_browser, lambda work: asked.append(work)
@@ -327,17 +385,19 @@ check(answered and commands.count(("virsh", "start")) == 1,
 
 # With a fixed amount it froze a busy computer and wasted a large one, so what is
 # measured here is what libvirt is told for several computers.
-def turning_on(total, free, card=False):
-    told = []
+def turning_on(total, free, card=False, states=()):
+    told, states = [], list(states)
 
     def libvirt(*command, **_keywords):
         told.append(" ".join(command[1:]))
         text = ("<hostdev mode='subsystem'>" if card else "<domain>"
-                ) if command[1] == "dumpxml" else "shut off\n"
+                ) if command[1] == "dumpxml" else (states.pop(0) if states else "shut off\n")
         return subprocess.CompletedProcess(command, 0, text, "")
 
     screen = io.StringIO()
-    with patch.object(cli_vm, "_run", libvirt), patch.object(cli_vm, "_wait"), \
+    with patch.object(cli_vm, "_run", libvirt), \
+            patch.object(cli_vm, "_wait", lambda condition, *_rest: condition()), \
+            patch.object(cli_vm, "_guest", lambda *a, **k: subprocess.CompletedProcess(a, 0)), \
             patch.object(cli_vm, "exists", lambda: True), \
             patch.object(cli_vm.hardware, "ram_mb", lambda: total), \
             patch.object(cli_vm.hardware, "ram_available_mb", lambda: free), \
@@ -359,6 +419,8 @@ for total, free, card, expected in (
     given, said = turning_on(total, free, card)
     check(given == expected and free - given >= total // 8 and f"{given / 1024:.1f}" in said,
           f"with {free} of {total} MiB free{' and a card' if card else ''} it gets {given}")
+check(turning_on(15810, 14500, True, ["in shutdown\n", "shut off\n", "shut off\n"])[0] == 11776,
+      "one still shutting down comes back with its full memory, not the least")
 for total, free in ((15810, 3000), (3900, 3000)):
     refused, told = turning_on(total, free)
     check("2.9 GB" in str(refused) and "start isaacli" not in told,

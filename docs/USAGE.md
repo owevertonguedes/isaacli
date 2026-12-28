@@ -46,7 +46,7 @@ isaacli opens by itself in a terminal on that desktop. You type there, watch wha
 | Command | What it does |
 |---|---|
 | `isaacli vm create [profile]` | builds the machine; needs libvirt (`virsh`), `virt-install`, `virt-manager` and `xorriso` |
-| `isaacli vm update [profile]` | changes the model profile it uses; the program itself needs no update, because `isaacli vm` always brings in the isaacli you typed it in |
+| `isaacli vm update [profile]` | changes the model it uses until the next `isaacli vm`; nothing else needs an update, because `isaacli vm` always brings in the isaacli you typed it in and the model that one uses |
 | `isaacli vm shell [command]` | a shell inside, or one command |
 | `isaacli vm stop` | shuts it down |
 | `isaacli vm reset` | goes back to how it was built, losing what was done since |
@@ -54,7 +54,9 @@ isaacli opens by itself in a terminal on that desktop. You type there, watch wha
 
 What the machine can reach is limited on purpose. It has the internet, but not your router, the other devices at home or this computer, and no folder is shared. One model profile and the single key it uses are copied in; every other key and cloud login stays outside. The agent has administrator rights in there, so treat that key, and any account you log into in its Chrome, as something it can use. It is told to stop and ask before paying, publishing or sending, which is an instruction to a model and not a barrier.
 
-No amount of memory is fixed: at every start `isaacli vm` works it out from this computer and from what is free on it at that moment, and says how much it gave. It may grow up to half of the memory here, or up to three quarters when you passed a graphics card to it, and it always leaves an eighth, or 1.5 GB if that is more, for the programs already open. Below 2.5 GB it is not turned on, and the message says how much has to be free. Turned on from another program, it gets those 2.5 GB. Its disk grows with use up to 60 GB. The model has to be reachable over the internet, such as one from `isaacli modal`.
+No amount of memory is fixed: at every start `isaacli vm` works it out from this computer and from what is free on it at that moment, and says how much it gave. It may grow up to half of the memory here, or up to three quarters when you passed a graphics card to it, and it always leaves an eighth, or 1.5 GB if that is more, for the programs already open. Below 2.5 GB it is not turned on, and the message says how much has to be free. Turned on from another program, it gets those 2.5 GB. Its disk grows with use up to 60 GB. 
+
+The model is the one your isaacli uses. One reached over the internet, such as one from `isaacli modal`, needs only its key. One that runs on this computer goes in with its server and its weights, copied once, when you passed a graphics card to the machine and isaacli installed both. In any other case the machine keeps the model it had, and says so.
 
 ## Modal GPU
 

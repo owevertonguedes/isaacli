@@ -7,6 +7,7 @@ keyboard and the mouse at any time.
 
 Everything created here has one name, and `remove` takes all of it away.
 """
+import glob
 import hashlib
 import io
 import json
@@ -24,12 +25,14 @@ import config
 import debug
 import hardware
 import local_models
+import units
 from cli_i18n import t
 from cli_presentation import say, wrap_text
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "contrib" / "vm"
 NAME = "isaacli"
+GUEST_HOME = "/home/isaac"
 DISK = f"{NAME}.qcow2"
 FILTER = "isaacli-no-lan"
 SNAPSHOT = "clean"
@@ -79,7 +82,9 @@ def exists():
 
 
 def running():
-    return _run("virsh", "domstate", NAME, check=False).stdout.strip() == "running"
+    """On in any way: one still shutting down holds its memory and its card."""
+    return _run("virsh", "domstate", NAME, check=False).stdout.strip() not in (
+        "", "shut off")
 
 
 def _address():
@@ -94,6 +99,11 @@ def _address():
         else:
             return found.group(0)
     raise RuntimeError(t("cli.vm.no_address"))
+
+
+def _network_card():
+    return re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", _run(
+        "virsh", "domiflist", NAME).stdout).group(0)
 
 
 def _ssh(*command):
@@ -132,6 +142,11 @@ def _answers(command="true"):
     return condition
 
 
+def _holds_a_card():
+    return "<hostdev" in _run(
+        "virsh", "dumpxml", NAME, "--inactive", check=False).stdout
+
+
 def _memory_now():
     """What the machine takes at this start, and the most it could, in MiB.
 
@@ -142,9 +157,7 @@ def _memory_now():
     # With a graphics card passed to it the machine takes the whole amount at
     # once, and what it has the card for is a model, which needs the room.
     # Without one the amount is only how far it may grow as it works.
-    holds_a_card = "<hostdev" in _run(
-        "virsh", "dumpxml", NAME, "--inactive", check=False).stdout
-    most = max(MIN_MEMORY_MIB, total * 3 // 4 if holds_a_card else total // 2)
+    most = max(MIN_MEMORY_MIB, total * 3 // 4 if _holds_a_card() else total // 2)
     # Kept for what is open here to grow into. Without it the desktop stops
     # answering before the kernel gets to end anything.
     keep = max(1536, total // 8)
@@ -166,8 +179,12 @@ def start():
     if not exists():
         raise RuntimeError(t("cli.vm.missing"))
     if running():
-        _wait(_answers(), 120, "cli.vm.no_answer")
-        return False
+        # One that was shutting down ends off, and turning it on again goes
+        # through the memory below like any other start.
+        _wait(lambda: not running() or _guest("true", timeout=20).returncode == 0,
+              120, "cli.vm.no_answer")
+        if running():
+            return False
     given, most = _memory_now()
     try:
         _set_memory(given)
@@ -177,7 +194,7 @@ def start():
         _set_memory(MIN_MEMORY_MIB)
     say(t("cli.vm.memory" if given == most else "cli.vm.memory_short",
           given=f"{given / 1024:.1f}", most=f"{most / 1024:.1f}"))
-    _wait(_answers(), 120, "cli.vm.no_answer")
+    _wait(lambda: _guest("true", timeout=20).returncode == 0, 120, "cli.vm.no_answer")
     return True
 
 
@@ -194,8 +211,7 @@ def stop():
 
 
 def open_window():
-    just_started = start()
-    _sync_code(just_started)
+    update(just_started=start())
     subprocess.Popen(
         ["virt-manager", "--connect", URI, "--show-domain-console", NAME],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -238,7 +254,130 @@ def pick_profile(data, wanted=None):
     raise RuntimeError(t("cli.vm.no_profile"))
 
 
-def _sync_code(just_started=False):
+def _files_of(item):
+    """Every file a local model needs, or None when one of them is not ours.
+
+    Only what isaacli keeps in its own folder is carried: a server installed by
+    the system belongs to this computer and would not run in another one.
+    """
+    ours, files = local_models.data_dir(), set()
+    command = item["autostart"].get("cmd") or [""]
+    for word in {*command, item.get("weights") or ""}:
+        path = Path(word)
+        if not (path.is_absolute() and path.is_file()):
+            continue
+        if not path.is_relative_to(ours):
+            return None
+        split = re.fullmatch(r"(.+)-\d{5}-of-(\d{5})\.gguf", path.name)
+        if split:
+            files.update(path.parent.glob(f"{glob.escape(split[1])}-*-of-{split[2]}.gguf"))
+        elif word == command[0] and path.parent != ours:
+            # The server comes with the libraries beside it.
+            files.update(found for found in path.parent.rglob("*") if found.is_file())
+        else:
+            files.add(path)
+    return files or None
+
+
+def _send_files(files):
+    """Put these in the same place inside, leaving out the ones already there."""
+    ours = local_models.data_dir()
+    listed = {}
+    for path in files:
+        status = path.stat()
+        listed[str(path.relative_to(ours))] = [status.st_size, int(status.st_mtime)]
+    missing = json.loads(_guest(
+        "mkdir -p ~/.local/share/isaacli; cd ~/.local/share/isaacli; python3 -c '"
+        "import json, os, sys\n"
+        "def seen(name):\n"
+        "    found = os.stat(name) if os.path.exists(name) else None\n"
+        "    return found and [found.st_size, int(found.st_mtime)]\n"
+        "print(json.dumps([n for n, s in json.load(sys.stdin).items() if seen(n) != s]))'",
+        input=json.dumps(listed)).stdout)
+    if not missing:
+        return
+    say(t("cli.vm.copying", size=units.gib(sum(listed[name][0] for name in missing))))
+    card = _network_card()
+    # The limit is for the internet, and this does not leave the computer.
+    _run("virsh", "domiftune", NAME, card, "--inbound", "0", "--live")
+    try:
+        with subprocess.Popen(_ssh("tar -xf - -C ~/.local/share/isaacli"),
+                              stdin=subprocess.PIPE) as inside:
+            with tarfile.open(fileobj=inside.stdin, mode="w|", dereference=True) as archive:
+                for name in sorted(missing):
+                    archive.add(ours / name, name)
+        if inside.returncode:
+            raise RuntimeError(t("cli.vm.command_failed", command="tar",
+                                 reason=inside.returncode))
+    finally:
+        _run("virsh", "domiftune", NAME, card, "--inbound", DOWNLOAD_LIMIT, "--live")
+
+
+def _as_inside(item):
+    """The profile with this computer's folders read as the machine's."""
+    text = json.dumps(item)
+    for here, there in ((local_models.data_dir(), ".local/share/isaacli"),
+                        (config.cache_path(), ".cache/isaacli"), (Path.home(), "")):
+        text = text.replace(json.dumps(str(here))[1:-1] + "/",
+                            str(Path(GUEST_HOME, there)) + "/")
+    item = json.loads(text)
+    command = (item.get("autostart") or {}).get("cmd") or []
+    for flag in ("-dev", "--device"):
+        if flag in command:
+            # The number a card has here. In there it is the only one.
+            at = command.index(flag)
+            del command[at:at + 2]
+    return item
+
+
+def _sync_model(wanted=None):
+    """Make the model in there the one this computer uses. True if it changed.
+
+    Goes in: that profile, its key if it has one, and for a local model the
+    server and the weights. The other keys and the login of any cloud account
+    stay out here, and what was configured inside stays as it was.
+    """
+    data = config.load()
+    name = wanted or data.get("default_profile")
+    item = (data.get("profiles") or {}).get(name) or {}
+    files = _files_of(item) if item.get("autostart") and _holds_a_card() else None
+    if files:
+        _send_files(files)
+    elif item.get("autostart") or not str(item.get("base_url") or "").startswith("https://"):
+        if wanted is None and _guest("test -s ~/.config/isaacli/config.json",
+                                     check=False).returncode == 0:
+            say(t("cli.vm.model_kept", profile=name or "-"))
+            return False
+        name = pick_profile(data, wanted)
+        item = data["profiles"][name]
+    key = item.get("credential")
+    fresh = {
+        "config.json": (config.empty_config(), {
+            "language": data.get("language"), "default_profile": name,
+            "profiles": {name: _as_inside(item)}}),
+        "secrets.json": ({}, {key: config.load_secret(key)} if key else {}),
+    }
+    answer = _guest(
+        "umask 077; mkdir -p ~/.config/isaacli; cd ~/.config/isaacli; python3 -c '"
+        "import json, os, sys\n"
+        "changed = False\n"
+        "for name, (empty, fresh) in json.load(sys.stdin).items():\n"
+        "    old = json.load(open(name)) if os.path.exists(name) else empty\n"
+        "    new = {**old, **fresh}\n"
+        "    if \"profiles\" in fresh:\n"
+        "        new[\"profiles\"] = {**old.get(\"profiles\", {}), **fresh[\"profiles\"]}\n"
+        "    if new != old:\n"
+        "        json.dump(new, open(name + \".new\", \"w\"), indent=2)\n"
+        "        os.replace(name + \".new\", name)\n"
+        "        changed = True\n"
+        "print(changed)'", input=json.dumps(fresh)).stdout
+    if answer.strip() != "True":
+        return False
+    say(t("cli.vm.updated", profile=name))
+    return True
+
+
+def _sync_code(just_started=False, new_model=False):
     """Make the isaacli inside the machine the very one that opened it.
 
     Copied and not shared: a shared folder would show the agent this checkout,
@@ -266,40 +405,20 @@ def _sync_code(just_started=False):
             done"""), input=packed, check=True)
         say(t("cli.vm.synced"))
     if just_started:
-        if changed:
+        if changed or new_model:
             # The desktop opens isaacli by itself and may have been faster than
             # the copy. Nothing else is open yet, so it logs in again.
             _guest("sudo systemctl restart lightdm")
     # The brackets keep the search from finding the shell that runs it.
-    elif _guest(f"pgrep -af '[t]ool_harness/cli.py' | grep -qv {version}",
+    elif _guest("pgrep -af '[t]ool_harness/cli.py' | grep -q"
+                + (" ." if new_model else f"v {version}"),
                 check=False).returncode == 0:
         say(t("cli.vm.older_open"))
 
 
 def update(wanted=None, just_started=False):
-    """This checkout, one profile, and the one key that profile uses.
-
-    The other keys and the login of any cloud account stay out here. A machine
-    that already has its configuration keeps it unless a profile is named.
-    """
-    _sync_code(just_started)
-    if wanted is None and _guest("test -s ~/.config/isaacli/config.json",
-                                 check=False).returncode == 0:
-        return
-    data = config.load()
-    name = pick_profile(data, wanted)
-    item = data["profiles"][name]
-    key = item.get("credential")
-    files = {
-        "config.json": {**config.empty_config(), "language": data.get("language"),
-                        "default_profile": name, "profiles": {name: item}},
-        "secrets.json": {key: config.load_secret(key)} if key else {},
-    }
-    _guest("umask 077; mkdir -p ~/.config/isaacli; cd ~/.config/isaacli; python3 -c '"
-           "import json, sys\n"
-           "for name, data in json.load(sys.stdin).items():\n"
-           "    json.dump(data, open(name, \"w\"), indent=2)'", input=json.dumps(files))
-    say(t("cli.vm.updated", profile=name))
+    """This isaacli and the model it uses, so that both sides are the same."""
+    _sync_code(just_started, _sync_model(wanted))
 
 
 def _matches(path, digest):
@@ -397,9 +516,7 @@ def create(wanted=None):
          "--channel", "spicevmc", "--sound", "none",
          "--memballoon", "model=virtio,freePageReporting=on",
          "--cloud-init", f"user-data={seed}", "--noautoconsole")
-    card = re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", _run(
-        "virsh", "domiflist", NAME).stdout).group(0)
-    _run("virsh", "domiftune", NAME, card, "--inbound", DOWNLOAD_LIMIT,
+    _run("virsh", "domiftune", NAME, _network_card(), "--inbound", DOWNLOAD_LIMIT,
          "--config", "--live")
 
     say(t("cli.vm.installing"))
