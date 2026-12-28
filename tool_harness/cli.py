@@ -352,6 +352,9 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
                 reason=t(self.workspace_instructions.warning_key,
                          **self.workspace_instructions.warning_values),
             )
+        self._pending_workspace_instruction_warning = "\n".join(filter(None, [
+            self._pending_workspace_instruction_warning,
+            *self.skill_problems(root)]))
 
     def set_workspace(self, path, reset=False, instructions=None):
         new = Path(path).expanduser().resolve()

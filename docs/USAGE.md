@@ -231,6 +231,8 @@ BASE_MODEL=granite4:micro NUM_CTX=16384 ./scripts/build-model.sh
 | `/setup` | configure or repair the engine without closing isaacli |
 | `/status` | session, workspace, model and token usage |
 | `/tools` | which tools and terminal binaries are allowed |
+| `/skills` | the skills this session can use, and where to put yours |
+| `/<skill> [request]` | ask for one skill by name |
 | `/sessions` | saved CLI sessions |
 | `/history` | this session's full conversation |
 | `/show [n\|last]` | show one action in full: a command's output, an edit, a file that was read, a thought |
@@ -270,6 +272,34 @@ replace them. Instructions are snapshotted at session start. `/workspace`,
 `/new` and `--resume` load the current file; `/clear` keeps the current session's
 snapshot. isaacli does not store a separate automatic copy in the JSONL session
 log, although model answers and tool results can repeat text from the file.
+
+### Skills
+
+A skill is a folder with a `SKILL.md`: a guide for one kind of task, in the open format of [agentskills.io](https://agentskills.io/specification). One written for another agent can be used here, unless it counts on tools only that agent has. The model starts each session knowing only the name and the description of each skill, and reads the rest when a request matches. You can also ask for one by name: `/fix-bug the total is wrong`.
+
+| Folder | For |
+| --- | --- |
+| `~/.config/isaacli/skills/<name>/` | yours, in every project |
+| `<project>/.agents/skills/<name>/` | one project, for everyone who works on it |
+
+When two have the same name, yours wins over the project's, and the project's over the one that comes with isaacli. A minimal one:
+
+```markdown
+---
+name: release-notes
+description: Write the notes of a release. Use when the user asks for release notes or a changelog.
+---
+
+1. Run `git log --oneline` since the last tag.
+2. Group the commits into what is new, what was fixed and what breaks.
+3. Write one line for each, in the words of who uses the program.
+```
+
+`name` has to be the name of the folder. A small model follows a short list of steps better than a long text, and the `description` is what makes it choose the skill, so say there when to use it. A folder that is not a valid skill is named, with the reason, when the session starts and in `/skills`.
+
+Other files in the folder are read by the model on demand. Inside the sandbox a script of a skill in your home folder cannot be run from where it is, because the sandbox does not show that folder: put it in the project. In the virtual machine it runs normally, and `isaacli vm` takes your skills in each time it opens. A skill of a project is text somebody else wrote: like `AGENTS.md`, it guides the model and cannot change the sandbox or the approvals.
+
+Three come with isaacli: `fix-bug`, `review-changes` and, only for `isaacli agent`, `short-video`, which writes an animated page and turns it into an MP4. `isaacli uninstall --purge` deletes the ones you wrote in `~/.config/isaacli/` along with the rest of that folder.
 
 Typing `/` on an empty prompt opens the command palette. Results filter while
 you type; arrow keys select and `Tab` inserts. The palette

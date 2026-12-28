@@ -398,7 +398,7 @@ with patch.object(tools, "_validate_web_target", lambda _url: None), \
 # question a budget has to answer is whether one call of each can fit at once.
 
 PATHS = ("read", "web", "command_output", "workspace_instructions",
-         "mutation_diff")
+         "mutation_diff", "skills")
 try:
     context_budget.set_window(32_768)
     roomy = {name: context_budget.bytes_for(name) for name in PATHS}

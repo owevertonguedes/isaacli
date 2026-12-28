@@ -25,6 +25,7 @@ import config
 import debug
 import hardware
 import local_models
+import skills
 import units
 from cli_i18n import t
 from cli_presentation import say, wrap_text
@@ -416,8 +417,29 @@ def _sync_code(just_started=False, new_model=False):
         say(t("cli.vm.older_open"))
 
 
+def _sync_skills():
+    """Take in the person's own skills, in the place of the ones taken before.
+
+    They have a folder of their own in there, so one written inside is neither
+    replaced nor deleted by this.
+    """
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w", dereference=True) as archive:
+        for skill in skills.find(None)[0].values():
+            if skill.origin != "own":
+                continue
+            for path in skills.files(skill):
+                archive.add(path, Path(skill.name) / path.relative_to(skill.folder))
+    subprocess.run(_ssh("""set -e
+        new=.config/isaacli/skills-from-computer
+        rm -rf $new.new; mkdir -p $new.new
+        tar -xf - -C $new.new
+        rm -rf $new; mv $new.new $new"""), input=packed.getvalue(), check=True)
+
+
 def update(wanted=None, just_started=False):
-    """This isaacli and the model it uses, so that both sides are the same."""
+    """This isaacli, its skills and the model it uses, so both sides are the same."""
+    _sync_skills()
     _sync_code(just_started, _sync_model(wanted))
 
 

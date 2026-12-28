@@ -15,6 +15,7 @@ import urllib.request
 import context_budget
 import debug
 import reading
+import skills
 from itertools import islice
 from html.parser import HTMLParser
 from pathlib import Path
@@ -519,6 +520,7 @@ IMPLS = {
     "replace_text": replace_text,
     "fetch_url": fetch_url,
     "run_command": run_command,
+    "use_skill": lambda name, file="": skills.use(SANDBOX_ROOT, name, file),
 }
 
 # OpenAI-shaped schema: this is what goes in the `tools` field of the API call.
@@ -666,6 +668,9 @@ SCHEMA = [
         },
     },
 ]
+
+
+SCHEMA.append(skills.SCHEMA)
 
 
 def _attach_command_schema():

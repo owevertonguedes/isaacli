@@ -23,7 +23,7 @@ from cli_presentation import (
 COMMAND_TOOLS = {"run_command", "shell"}
 EDIT_TOOLS = {"write_file", "append_file", "replace_between", "replace_text"}
 # What only looks around: one dim line each, stacked with no gap between them.
-QUIET_TOOLS = {"read_file", "list_dir", "fetch_url", "thinking"}
+QUIET_TOOLS = {"read_file", "list_dir", "fetch_url", "use_skill", "thinking"}
 LINES_OK, LINES_FAILED, LINES_EDIT, LINES_OTHER = 3, 8, 12, 1
 # Redirected output has no Ctrl+O, so it keeps more before folding.
 LINES_REDIRECTED = 28
@@ -65,6 +65,9 @@ def action_title(name, data):
         return t("cli.action.list", target=target)
     if name == "fetch_url":
         return t("cli.action.fetch", target=target)
+    if name == "use_skill":
+        return t("cli.action.skill", target=_visible_controls(
+            "/".join(filter(None, (str(data.get("name") or ""), str(data.get("file") or ""))))))
     if name == "write_file":
         return t("cli.action.write", target=target)
     if name in EDIT_TOOLS:

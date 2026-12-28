@@ -49,7 +49,8 @@ Nothing reaches a remote model unless you configure one.
 - Edits files, runs commands and reads web pages through a small set of tools that small models can handle.
 - Asks before anything outside the default policy: once, for this workspace, or always.
 - Keeps sessions you can resume, and follows the `AGENTS.md` of your project.
-- Suggests models by the task you declare, with the source of each score on the row.
+- Reads [skills](docs/USAGE.md#skills), short guides for one kind of task, in the open `SKILL.md` format: three come with it, and you can add your own.
+- Suggests models by the task you declare, and shows where each score comes from.
 - Speaks English and Brazilian Portuguese.
 - Gives an agent a computer of its own: [`isaacli vm`](docs/USAGE.md#agent-in-a-virtual-machine) builds a virtual machine where it uses the shell, Chrome and the screen while you watch and take over whenever you want.
 

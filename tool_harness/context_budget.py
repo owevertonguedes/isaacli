@@ -33,7 +33,7 @@ _window = None
 CHARS_PER_TOKEN = 3.5
 
 # Each path's slice of the window, with the reason it is that size. They sum to
-# 0.47, and the request as a whole may occupy 0.75 of the window, so one call of
+# 0.50, and the request as a whole may occupy 0.75 of the window, so one call of
 # every path at once still leaves the conversation itself room to exist. That
 # sum is not a comment: `check_tools.py` adds them against the smallest window
 # this program supports and fails if they stop fitting.
@@ -50,6 +50,9 @@ SHARES = {
     # Workspace instructions are read once and carried for the whole session, so
     # every token here is paid on every request, not once.
     "workspace_instructions": 0.05,
+    # Names and descriptions only, paid on every request; a skill itself is read
+    # when it is used, under the share of a file.
+    "skills": 0.03,
     # Mutation evidence proves a change happened. It is a receipt, not content.
     "mutation_diff": 0.02,
 }
@@ -60,6 +63,7 @@ CEILINGS = {
     "web": 80_000,
     "command_output": 20_000,
     "workspace_instructions": 32 * 1024,
+    "skills": 8_000,
     "mutation_diff": 6_000,
 }
 

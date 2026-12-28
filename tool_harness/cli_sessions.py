@@ -20,6 +20,7 @@ import agent
 import computer
 import config
 import local_models
+import skills
 import terminal_ui
 import workspace_instructions
 from cli_i18n import t
@@ -143,8 +144,10 @@ def _build_history(workspace, instructions=None):
         agent.TOOLS_KNOWLEDGE + "\n\n" +
         CLI_KNOWLEDGE.format(workspace=str(workspace))
     )
-    if instructions.prompt:
-        content += "\n\n" + instructions.prompt
+    # The skills first: what the project says comes after isaacli's own rules.
+    for extra in (skills.prompt(workspace, computer.active), instructions.prompt):
+        if extra:
+            content += "\n\n" + extra
     return [{"role": "system", "content": content}]
 
 

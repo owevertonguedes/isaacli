@@ -542,6 +542,28 @@ with tempfile.TemporaryDirectory() as folder:
     syncing(home, OPEN.format("three"))
     check(len(list(versions.iterdir())) == 1, "versions nobody uses are deleted")
 
+# The person's skills go in for real too, and the ones written inside stay.
+with tempfile.TemporaryDirectory() as folder:
+    home = Path(folder)
+    ours, inside = home / "here", home / "there/.config/isaacli"
+    (ours / "isaacli/skills/mine/scripts").mkdir(parents=True)
+    (ours / "isaacli/skills/mine/SKILL.md").write_text(
+        "---\nname: mine\ndescription: d\n---\nbody")
+    (ours / "isaacli/skills/mine/scripts/a.py").touch()
+    (ours / "isaacli/skills/mine/broken").symlink_to("nowhere")
+    (ours / "secret").touch()
+    (ours / "isaacli/skills/mine/leaves").symlink_to(ours / "secret")
+    (inside / "skills/written-inside").mkdir(parents=True)
+    (inside / "skills-from-computer/deleted-here").mkdir(parents=True)
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(ours)}), \
+            patch.object(cli_vm, "_ssh", lambda c: ["bash", "-c", f"cd {home}/there\n{c}"]):
+        cli_vm._sync_skills()
+    check([item.name for item in (inside / "skills-from-computer").iterdir()] == ["mine"]
+          and (inside / "skills-from-computer/mine/scripts/a.py").exists()
+          and not (inside / "skills-from-computer/mine/leaves").exists()
+          and (inside / "skills/written-inside").exists(),
+          "the machine gets the skills of here, and keeps the ones written in it")
+
 seed = cli_vm.cloud_init("ssh-ed25519 AAAA isaacli-vm\n")
 check(seed.startswith("#cloud-config\n")
       and not any(mark in seed for mark in ("@KEY@", "@LOCALE@", "@KEYBOARD@", "@TIMEZONE@")),

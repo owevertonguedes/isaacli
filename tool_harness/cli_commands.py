@@ -22,8 +22,10 @@ except ImportError:  # pragma: no cover - optional dependency
 
 import computer
 import config
+import skills
 import terminal_ui
 import tools
+from cli_actions import _visible_controls
 from cli_i18n import set_language, t
 from cli_ollama import _ollama_ok
 from cli_presentation import _color, _short_context, say
@@ -36,6 +38,7 @@ COMMANDS = (
     ("/setup", "cli.cmd.setup"),
     ("/status", "cli.cmd.status"),
     ("/tools", "cli.cmd.tools"),
+    ("/skills", "cli.cmd.skills"),
     ("/sessions", "cli.cmd.sessions"),
     ("/history", "cli.cmd.history"),
     ("/show", "cli.cmd.show"),
@@ -179,6 +182,9 @@ class CommandsMixin:
             return True
         if cmd == "/tools":
             self.list_tools()
+            return True
+        if cmd == "/skills":
+            self.list_skills()
             return True
         if cmd == "/sessions":
             self.list_sessions()
@@ -336,8 +342,31 @@ class CommandsMixin:
             self.new_session()
             return True
 
+        name = cmd.removeprefix("/")
+        if name in skills.offered(self.workspace, computer.active):
+            # For the model, which reads English whatever the person speaks.
+            self.ask(f"{arg}\n\n(Use the skill `{name}` for this.)".strip())
+            return True
         say(t("cli.unknown_command", cmd=cmd))
         return True
+
+    def skill_problems(self, root):
+        """One line for each folder that looks like a skill and is not one."""
+        return [t("cli.skills.bad", path=_visible_controls(folder), reason=t(f"cli.skills.bad.{reason}"))
+                for folder, reason in skills.find(root)[1]]
+
+    def list_skills(self):
+        found = skills.offered(self.workspace, computer.active)
+        for origin in ("own", "computer", "project", "bundled"):
+            here = [skill for skill in found.values() if skill.origin == origin]
+            if here:
+                say(t(f"cli.skills.from.{origin}"), "dim")
+            for skill in here:
+                say(f"  /{skill.name}: {skill.description}")
+        for problem in self.skill_problems(self.workspace):
+            say(problem, "warn")
+        say(t("cli.skills.where", own=skills.own_folder(),
+              project=self.workspace / skills.IN_PROJECT), "dim")
 
     def status(self):
         if self.provider.get("provider") == "ollama":

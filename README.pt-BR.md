@@ -49,7 +49,8 @@ Nada chega a um modelo remoto a menos que você configure um.
 - Edita arquivos, executa comandos e lê páginas da web com um conjunto pequeno de ferramentas, que modelos pequenos conseguem usar.
 - Pergunta antes de tudo que está fora da política padrão: uma vez, neste workspace ou sempre.
 - Guarda sessões que você pode retomar e segue o `AGENTS.md` do seu projeto.
-- Sugere modelos pela tarefa que você declara, com a fonte de cada nota na linha.
+- Lê [skills](docs/USAGE.md#skills), guias curtos para um tipo de tarefa, no formato aberto `SKILL.md`: três já vêm com ele, e você pode criar as suas.
+- Sugere modelos pela tarefa que você declara, e mostra de onde vem cada nota.
 - Fala inglês e português do Brasil.
 - Dá a um agente um computador só dele: o [`isaacli vm`](docs/USAGE.md#agent-in-a-virtual-machine) monta uma máquina virtual onde ele usa o terminal, o Chrome e a tela enquanto você assiste e assume quando quiser.
 
