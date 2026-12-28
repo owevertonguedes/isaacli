@@ -54,6 +54,22 @@ Nothing reaches a remote model unless you configure one.
 - Speaks English and Brazilian Portuguese.
 - Gives an agent a computer of its own: [`isaacli vm`](docs/USAGE.md#agent-in-a-virtual-machine) builds a virtual machine where it uses the shell, Chrome and the screen while you watch and take over whenever you want.
 
+## `isaacli` or `isaacli agent`
+
+`isaacli` works on one project of yours, inside a sandbox. `isaacli agent` works like a person at a computer, and that computer is a virtual machine. The model can be the same.
+
+| | `isaacli` | `isaacli agent` |
+| --- | --- | --- |
+| Where it runs | your computer | the virtual machine that `isaacli vm create` builds |
+| Files it can change | the project folder | everything in the machine, nothing of yours outside it |
+| Commands | offline in the sandbox; asks before what is outside the policy | any, with administrator rights, without asking |
+| Installs system programs | no | yes |
+| Web | reads the text of public pages, without running their JavaScript | opens pages in Chrome, clicks and fills in forms; you do the logins |
+| Your home network | only through a command you approve | no, nor this computer |
+| Model | local or over the internet | over the internet, or local when you give the machine your graphics card |
+| Screen, mouse and keyboard | no | yes, with a model that sees images |
+| Best for | writing, fixing and reviewing the code of a project | tasks that need a browser, new programs or a whole system |
+
 ## Safety
 
 Commands run inside `bwrap`, with the workspace as the only writable place in your files, under a seccomp filter and memory, process and CPU ceilings. When a layer is missing on your machine the output says so with `NOTE:`. Each one is proven by a check that plants the failure and confirms that nothing happened, not by reading the refusal message.

@@ -54,6 +54,22 @@ Nada chega a um modelo remoto a menos que você configure um.
 - Fala inglês e português do Brasil.
 - Dá a um agente um computador só dele: o [`isaacli vm`](docs/USAGE.md#agent-in-a-virtual-machine) monta uma máquina virtual onde ele usa o terminal, o Chrome e a tela enquanto você assiste e assume quando quiser.
 
+## `isaacli` ou `isaacli agent`
+
+O `isaacli` trabalha num projeto seu, dentro de um sandbox. O `isaacli agent` trabalha como uma pessoa num computador, e esse computador é uma máquina virtual. O modelo pode ser o mesmo.
+
+| | `isaacli` | `isaacli agent` |
+| --- | --- | --- |
+| Onde roda | no seu computador | na máquina virtual que o `isaacli vm create` monta |
+| Arquivos que pode mudar | a pasta do projeto | tudo o que está na máquina, nada seu fora dela |
+| Comandos | sem internet, no sandbox; pergunta antes do que está fora da política | qualquer um, com direitos de administrador, sem perguntar |
+| Instala programas do sistema | não | sim |
+| Web | lê o texto de páginas públicas, sem rodar o JavaScript delas | abre páginas no Chrome, clica e preenche formulários; os logins são com você |
+| Sua rede de casa | só por um comando que você aprovar | não alcança, nem este computador |
+| Modelo | local ou pela internet | pela internet, ou local quando você passa a placa de vídeo para a máquina |
+| Tela, mouse e teclado | não | sim, com um modelo que enxerga imagens |
+| Melhor para | escrever, consertar e revisar o código de um projeto | tarefas que pedem navegador, programas novos ou um sistema inteiro |
+
 ## Segurança
 
 Os comandos rodam dentro do `bwrap`, com o workspace como único lugar gravável entre os seus arquivos, sob um filtro seccomp e tetos de memória, processos e CPU. Quando uma camada não existe na sua máquina, a saída avisa com `NOTE:`. Cada uma é provada por uma checagem que planta a falha e confirma que nada aconteceu, não pela leitura da mensagem de recusa.
