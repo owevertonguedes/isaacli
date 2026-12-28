@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -26,6 +27,7 @@ import cli
 import cli_vm
 import computer
 import config
+import context_budget
 import tools
 
 failures = []
@@ -328,6 +330,56 @@ computer._in_browser = real_in
 check(opened == ["https://example.com/?next=http://other.org", "http://localhost:8000/x",
                  "about:blank", "http://a.b", "data:text/html,hi", "http://127.0.0.1:3000"],
       f"an address gets the scheme it is missing, and only then ({opened})")
+
+
+
+# What the browser says of a page: all of it once, then only what changed. The
+# frame stands for the script that runs in Chrome.
+class Frame:
+    known, items, text = None, [], ""
+
+    def evaluate(self, script, arguments=None):
+        if script is computer.READ_PAGE:
+            self.known = arguments[1]
+            return {"items": self.items, "text": self.text, "next": len(self.items) + 1}
+        return self.known
+
+
+frame = Frame()
+page = types.SimpleNamespace(frames=[frame], main_frame=frame, url="http://shop",
+                             title=lambda: "Shop", context=types.SimpleNamespace(pages=[1]))
+frame.items = [[n, f'[{n}] button "Add {n}"'] for n in range(1, 201)]
+frame.text = "\n".join(f"Item {n} costs {n}" for n in range(1, 1001)) + "\nCart: 0"
+context_budget.set_window(32_768)
+first = computer._describe(page)
+check('[150] button' in first and '[151] button' not in first and "part=2" in first
+      and "Cart: 0" not in first, "a long page comes in parts, and says how to go on")
+last = computer._describe(page, part=2)
+check('[151] button "Add 151"' in last and "Cart: 0" in last and "part=3" not in last,
+      "and its last part has what the first left out")
+check(computer._describe(page, part=9).startswith("ERROR"), "a part that is not there is refused")
+found = computer._describe(page, find="costs 900")
+check("Item 899" in found and "Item 900" in found and "Item 1 " not in found,
+      "searching reaches past what fits, and brings only that")
+check("Nothing on this page" in computer._describe(page, find="zebra"),
+      "words that are not there are said not to be there")
+frame.items[3] = [4, '[4] button "Added"']
+del frame.items[7]
+frame.text = frame.text.replace("Cart: 0", "Cart: 1")
+told = computer._describe(page, acted=True)
+check(all(part in told for part in ('[4] button "Added"', "Gone: 8", "-Cart: 0", "+Cart: 1"))
+      and "[5]" not in told and len(told) * 10 < len(first),
+      "after an action only what changed is told")
+check("Nothing on the page changed" in computer._describe(page, acted=True),
+      "an action that did nothing is told as that")
+for mark in (None, "", "from a page visited before"):
+    frame.known = mark
+    check("Item 1 costs 1" in computer._describe(page, acted=True),
+          f"a document this reading did not mark is read whole ({mark!r})")
+other = types.SimpleNamespace(**{**vars(page), "url": "http://other"})
+check("Item 1 costs 1" in computer._describe(other, acted=True),
+      "so is another tab, whose numbers are its own")
+context_budget.set_window(None)
 
 # The instructions name the tools, so they follow a model that stops seeing.
 computer.enable(True)

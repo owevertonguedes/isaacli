@@ -110,6 +110,8 @@ DECLARED = {
         "MAX_MUTATION_DIFF_LINES": "shape of the evidence on screen; the bytes "
                                    "that reach the model are bounded by the "
                                    "mutation_diff share",
+        "MAX_DOWNLOAD_BYTES": "absolute ceiling on this machine's memory; what the "
+                              "model reads of the page is the web share",
         "MAX_WEB_BYTES": "kept as the name of the web ceiling for callers; the "
                          "effective limit is the web share",
         "MAX_MUTATION_DIFF_BYTES": "kept as the name of the mutation ceiling; "

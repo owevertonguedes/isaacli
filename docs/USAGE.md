@@ -339,7 +339,8 @@ of it existing: the lever is yours, and you should see what you are pulling.
 Public web content is read through `fetch_url`, a general read-only tool for
 pages, documentation, shared links and HTTP APIs. It accepts only HTTP(S),
 rejects local, private and reserved destinations, ignores proxy configuration
-and caps the download size.
+and caps the download size. A long page comes in parts sized for the model's window, and the model can ask for
+the next part or only for the lines with certain words.
 
 Commands that run on their own are offline: nothing you were not shown reaches
 the network. `curl` is off the default allowlist, so `fetch_url` remains the

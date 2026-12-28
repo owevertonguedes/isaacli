@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 import context_budget
 import debug
+import reading
 from itertools import islice
 from html.parser import HTMLParser
 from pathlib import Path
@@ -25,6 +26,8 @@ SANDBOX_ROOT = Path(os.environ.get("ISAACLI_ROOT", Path(__file__).parent / "sand
 # nothing declared a window, but the number each of them stands for now lives in
 # one place, next to the share of the window that usually binds first.
 MAX_WEB_BYTES = context_budget.CEILINGS["web"]
+# What one page may take of this machine's memory, whatever the model can read.
+MAX_DOWNLOAD_BYTES = 5_000_000
 MAX_MUTATION_DIFF_LINES = 80
 MAX_MUTATION_DIFF_BYTES = context_budget.CEILINGS["mutation_diff"]
 # The diff output is bounded, but bounding only the output still costs the
@@ -447,7 +450,7 @@ class _HTMLExtractor(HTMLParser):
         return "\n".join(line for line in lines if line)
 
 
-def fetch_url(url: str) -> str:
+def fetch_url(url: str, find: str = "", part: int = 1) -> str:
     """Read public content without granting network access to the confined terminal."""
     target = _normalize_web_url(url)
     _validate_web_target(target)
@@ -464,7 +467,7 @@ def fetch_url(url: str) -> str:
     )
     try:
         with opener.open(request, timeout=20) as response:
-            data = response.read(context_budget.bytes_for("web") + 1)
+            data = response.read(MAX_DOWNLOAD_BYTES + 1)
             final = response.geturl()
             kind = response.headers.get_content_type()
             charset = response.headers.get_content_charset() or "utf-8"
@@ -476,16 +479,24 @@ def fetch_url(url: str) -> str:
     if not (kind.startswith("text/") or kind in (
             "application/json", "application/xml", "application/xhtml+xml")):
         return f"ERROR: non-textual content refused ({kind})"
-    web_cap = context_budget.bytes_for("web")
-    truncated = len(data) > web_cap
-    text = data[:web_cap].decode(charset, errors="replace")
+    # The budget is for what the model reads, so it comes after the markup is
+    # gone: a page can carry hundreds of kilobytes before its first sentence.
+    text = data[:MAX_DOWNLOAD_BYTES].decode(charset, errors="replace")
     if kind in ("text/html", "application/xhtml+xml"):
         parser = _HTMLExtractor()
         parser.feed(text)
         text = parser.text()
     header = f"Final URL: {final}\nType: {kind}\n"
-    suffix = "\n… content truncated by the tool limit" if truncated else ""
-    return header + text + suffix
+    cut = (f"\n[... only the first {MAX_DOWNLOAD_BYTES} bytes were downloaded ...]"
+           if len(data) > MAX_DOWNLOAD_BYTES else "")
+    if str(find or "").strip():
+        found, many = reading.around(text.splitlines(), find)
+        return (header + (found or reading.NOTHING.format(find))
+                + (reading.TOO_MANY if many else "") + cut)
+    part, of = int(part or 1), reading.parts(text)
+    if not 1 <= part <= of:
+        return reading.wrong_part(part, of)
+    return header + reading.one_part(text, part) + reading.more("fetch_url", part, of) + cut
 
 
 def run_command(cmd: str) -> str:
@@ -624,7 +635,17 @@ SCHEMA = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "full public URL"}
+                    "url": {"type": "string", "description": "full public URL"},
+                    "find": {
+                        "type": "string",
+                        "description": (
+                            "only the lines with these words, searched in the "
+                            "whole page"),
+                    },
+                    "part": {
+                        "type": "integer",
+                        "description": "which part of a long page, 1 by default",
+                    },
                 },
                 "required": ["url"],
             },

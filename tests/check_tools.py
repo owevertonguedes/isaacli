@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Cheap tests for the local tools."""
+import io
 import json
 import re
 import sys
 import tempfile
+import types
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tool_harness"))
@@ -353,6 +356,38 @@ with tempfile.TemporaryDirectory() as tmp:
         tools.set_read_budget(None)
         check(len(tools.read_file("huge.ts")) == 200_000,
               "with no window declared the old absolute ceiling is what holds")
+    finally:
+        tools.set_read_budget(None)
+
+# The budget is for what the model reads. Applied to the markup it left nothing
+# of a page whose head alone is larger than it.
+class Page(io.BytesIO):
+    headers = types.SimpleNamespace(get_content_type=lambda: "text/html",
+                                    get_content_charset=lambda: "utf-8")
+
+    def geturl(self):
+        return "https://example.com/"
+
+
+html = ("<html><head><style>" + "a{}" * 60_000 + "</style></head><body>"
+        + "".join(f"<p>line number {n}</p>" for n in range(3_000)) + "</body></html>").encode()
+opener = types.SimpleNamespace(open=lambda *_a, **_k: Page(html))
+with patch.object(tools, "_validate_web_target", lambda _url: None), \
+        patch.object(tools.urllib.request, "build_opener", lambda *_a: opener):
+    try:
+        tools.set_read_budget(32_768)
+        first = tools.fetch_url("https://example.com/")
+        check("line number 0\n" in first and "part=2" in first and len(first) < 13_000,
+              "a page is measured by its text, and says how to read on")
+        check("line number 2999" in tools.fetch_url("https://example.com/", part=5)
+              and "ERROR" in tools.fetch_url("https://example.com/", part=6),
+              "its last part ends with its last line")
+        found = tools.fetch_url("https://example.com/", find="number 2500")
+        check("line number 2501" in found and "line number 2503" not in found,
+              "searching a page brings the lines around the words")
+        with patch.object(tools, "MAX_DOWNLOAD_BYTES", 200_000):
+            check("only the first 200000 bytes" in tools.fetch_url("https://example.com/"),
+                  "a page too large to download says it was cut")
     finally:
         tools.set_read_budget(None)
 
