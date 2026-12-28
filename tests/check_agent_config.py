@@ -227,6 +227,41 @@ finally:
 assert asked == [True, False] and read[0] == (512, 900), (asked, read)
 print("AGENT READING OK: a local server reports how much it has read")
 
+# What the model concluded in one step is there in the next. Without it a model
+# reached the answer, opened one more file, and started over from nothing.
+def _two_steps(req, timeout=0):
+    sent.append(json.loads(req.data)["messages"])
+    if len(sent) % 2:
+        return Response(
+            b'data: {"choices":[{"delta":{"reasoning_content":"It is line 7."}}]}\n\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":'
+            b'{"name":"list_dir","arguments":"{}"}}]}}]}\n\ndata: [DONE]\n\n')
+    return Response(b'data: {"choices":[{"delta":{"content":"Line 7."}}]}\n\n'
+                    b'data: [DONE]\n\n')
+for url, expected in (("http://127.0.0.1:8081/v1", "It is line 7."),
+                      ("https://api.example.test/v1", None)):
+    sent = []
+    try:
+        agent.urllib.request.urlopen = _two_steps
+        agent.run("where", "m", verbose=False, on_token=lambda _c: None,
+                  provider={"provider": "openai_compatible", "api_key": "k", "base_url": url})
+    finally:
+        agent.urllib.request.urlopen = original
+    step = next(msg for msg in sent[1] if msg["role"] == "assistant")
+    assert step.get("reasoning_content") == expected and "_thinking" not in step, (url, step)
+assert agent._messages_for_ollama(
+    [{"role": "assistant", "content": "", "_thinking": "why"}])[0]["thinking"] == "why"
+
+thinking_history = [{"role": "user", "content": "x"}] + [
+    {"role": "assistant", "content": "ok", "_thinking": str(n) * 7000} for n in range(3)]
+assert agent.estimate_tokens(thinking_history) > 6000
+asked_to_compact = []
+agent.fit_to_context(thinking_history, 6000, measured=6000, measured_upto=4,
+                     on_pressure=lambda report: asked_to_compact.append(report))
+assert ["_thinking" in msg for msg in thinking_history] == [False, False, False, True]
+assert not asked_to_compact, asked_to_compact
+print("AGENT MEMORY OK: a thought reaches the next step, and older ones leave first")
+
 api_capture.clear()
 original = agent.urllib.request.urlopen
 try:

@@ -136,7 +136,7 @@ def estimate_tokens(messages):
     """A cheap upper hand on how much of the window these messages occupy."""
     chars = 0
     for msg in messages:
-        chars += len(msg.get("content") or "")
+        chars += len(msg.get("content") or "") + len(msg.get("_thinking") or "")
         if msg.get("_image"):
             chars += IMAGE_TOKENS * CHARS_PER_TOKEN
         for tc in msg.get("tool_calls") or []:
@@ -259,6 +259,23 @@ def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
     if not num_ctx:
         return []
     report = context_report(messages, num_ctx, measured, measured_upto)
+    if manage and (report["over"] or report["approaching"]):
+        # Older thoughts go first and without a question: they are not part of
+        # the work, and the newest one is what the next step continues from.
+        # All at once, because every change here is read again by the server.
+        counted = dropped = 0
+        for position in [position for position, msg in enumerate(messages)
+                         if msg.get("_thinking")][:-1]:
+            size = len(messages[position].pop("_thinking"))
+            dropped += size
+            counted += size if position < measured_upto else 0
+        if dropped:
+            debug.note("agent.fit_to_context",
+                       f"dropped {dropped} characters of older reasoning")
+            report = context_report(
+                messages, num_ctx,
+                max(0, int(measured or 0) - int(counted / CHARS_PER_TOKEN)),
+                measured_upto)
     if not (report["over"] or report["approaching"]):
         return []
     if not manage:
@@ -348,6 +365,8 @@ def _messages_for_ollama(messages):
     """Native Ollama expects tool_calls.function.arguments as an object, not a string."""
     out = json.loads(json.dumps(messages))
     for msg in out:
+        if msg.get("_thinking"):
+            msg["thinking"] = msg["_thinking"]
         for key in list(msg):
             if key.startswith("_"):
                 del msg[key]
@@ -362,8 +381,14 @@ def _messages_for_ollama(messages):
     return out
 
 
-def _messages_for_openai(messages):
+def _messages_for_openai(messages, base_url=None):
     out = json.loads(json.dumps(messages))
+    # Only a local server gets the thoughts back: a provider on the internet may
+    # refuse the field. The model's own template decides what it does with them.
+    if config.is_local_endpoint(base_url):
+        for msg in out:
+            if msg.get("_thinking"):
+                msg["reasoning_content"] = msg["_thinking"]
     for msg in [msg for msg in out if msg.get("_image")][-IMAGES_KEPT:]:
         msg["content"] = [
             {"type": "text", "text": msg.get("content") or ""},
@@ -595,7 +620,7 @@ def call_api(model, messages, use_tools=True, temperature=0.0,
         raise RuntimeError("API endpoint missing; use /setup")
     if not api_key and not config.is_local_endpoint(base_url):
         raise RuntimeError("API key missing; use /setup")
-    payload = {"model": model, "messages": _messages_for_openai(messages),
+    payload = {"model": model, "messages": _messages_for_openai(messages, base_url),
                "temperature": temperature, "stream": False}
     if max_output_tokens:
         payload["max_tokens"] = int(max_output_tokens)
@@ -670,7 +695,7 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
         raise RuntimeError("API endpoint missing; use /setup")
     if not api_key and not config.is_local_endpoint(base_url):
         raise RuntimeError("API key missing; use /setup")
-    payload = {"model": model, "messages": _messages_for_openai(messages),
+    payload = {"model": model, "messages": _messages_for_openai(messages, base_url),
                "temperature": temperature, "stream": True,
                "stream_options": {"include_usage": True}}
     if on_reading and config.is_local_endpoint(base_url):
@@ -686,7 +711,7 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
                         "tool_choice": "auto", "parallel_tool_calls": False})
     if thinking in ("low", "medium", "high"):
         payload["reasoning_effort"] = thinking
-    content, tc_acc = [], {}
+    content, thoughts, tc_acc = [], [], {}
     usage = {"prompt_eval_count": 0, "eval_count": 0, "total_duration": 0}
     thinking_rejected = False
     finish_reason = None
@@ -734,6 +759,7 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
             # OpenAI-compatible servers call it reasoning.
             thought = delta.get("reasoning_content") or delta.get("reasoning")
             if isinstance(thought, str) and thought:
+                thoughts.append(thought)
                 if on_progress:
                     on_progress(thought)
                 if on_thinking:
@@ -767,6 +793,8 @@ def call_stream_api(model, messages, use_tools=True, temperature=0.0,
         "completion_tokens": usage["eval_count"],
     })
     msg = {"role": "assistant", "content": "".join(content)}
+    if thoughts and config.is_local_endpoint(base_url):
+        msg["_thinking"] = "".join(thoughts)
     if tc_acc:
         msg["tool_calls"] = [tc_acc[i] for i in sorted(tc_acc)]
     msg["_usage"] = usage
@@ -889,6 +917,8 @@ def call_stream(model, messages, use_tools=True, temperature=0.0, on_token=None,
         if text and on_token:
             on_token(text)
     msg = {"role": "assistant", "content": text}
+    if thoughts and tc_acc:
+        msg["_thinking"] = "".join(thoughts)
     if tc_acc:
         msg["tool_calls"] = [tc_acc[i] for i in sorted(tc_acc)]
     msg["_usage"] = usage

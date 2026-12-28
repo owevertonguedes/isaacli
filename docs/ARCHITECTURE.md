@@ -297,6 +297,8 @@ their content, so the transient indicator can show an approximate live rate
 during tool selection too. Ollama's exact generated-token count remains a
 request-final metric and is used for the final rate.
 
+The reasoning of one step goes back to the model in the next, to Ollama and to local servers only, because a provider on the internet may refuse the field. It counts against the window, and when the window fills the older reasoning leaves before any tool result is summarised.
+
 Generation metrics are only comparable when context, prompt and tools are
 equivalent too. A short benchmark at `num_ctx=4096` does not represent the cost
 of an agent session at `num_ctx=32768` with history and tool schemas: beyond
