@@ -357,7 +357,7 @@ class CommandsMixin:
 
     def list_skills(self):
         found = skills.offered(self.workspace, computer.active)
-        for origin in ("own", "computer", "project", "bundled"):
+        for origin in ("own", "computer", "project"):
             here = [skill for skill in found.values() if skill.origin == origin]
             if here:
                 say(t(f"cli.skills.from.{origin}"), "dim")

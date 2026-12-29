@@ -4,9 +4,10 @@ A skill is a folder with a SKILL.md, in the open format of agentskills.io, so
 one written for another agent works here too. The model always sees the names
 and descriptions, and asks for the text of the one it needs with `use_skill`.
 
-Four places, and the first to have a name wins: the person's own, those that
-came from the computer into its virtual machine, the project's, and the ones
-isaacli ships. A cloned project therefore cannot replace a skill of the person.
+Three places, and the first to have a name wins: the person's own, those that
+came from the computer into its virtual machine, and the project's. A cloned
+project therefore cannot replace a skill of the person. isaacli ships none: the
+two it had solved nothing the plain request did not, and took longer.
 """
 import re
 from dataclasses import dataclass
@@ -17,7 +18,6 @@ import context_budget
 import debug
 
 FILE = "SKILL.md"
-BUNDLED = Path(__file__).resolve().parent / "bundled_skills"
 IN_PROJECT = Path(".agents") / "skills"
 # In `metadata`, for a skill that is of no use inside the sandbox.
 NEEDS_COMPUTER = "isaacli-needs: computer"
@@ -51,7 +51,6 @@ def _places(workspace):
     yield "computer", from_computer_folder()
     if workspace:
         yield "project", Path(workspace).resolve() / IN_PROJECT
-    yield "bundled", BUNDLED
 
 
 def _split(text):

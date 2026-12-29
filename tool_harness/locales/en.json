@@ -296,7 +296,6 @@
   "cli.skills.from.own": "yours:",
   "cli.skills.from.computer": "from your computer:",
   "cli.skills.from.project": "of this project:",
-  "cli.skills.from.bundled": "that come with isaacli:",
   "cli.skills.where": "The model picks one by itself when the task matches, and typing its name with / asks for it. To add one, create a folder with a SKILL.md in {own}, or in {project} for this project only.",
   "cli.skills.bad": "warning: the skill in {path} was not loaded: {reason}",
   "cli.skills.bad.missing": "there is no SKILL.md in it",

@@ -275,14 +275,14 @@ log, although model answers and tool results can repeat text from the file.
 
 ### Skills
 
-A skill is a folder with a `SKILL.md`: a guide for one kind of task, in the open format of [agentskills.io](https://agentskills.io/specification). One written for another agent can be used here, unless it counts on tools only that agent has. The model starts each session knowing only the name and the description of each skill, and reads the rest when a request matches. You can also ask for one by name: `/fix-bug the total is wrong`.
+A skill is a folder with a `SKILL.md`: a guide for one kind of task, in the open format of [agentskills.io](https://agentskills.io/specification). One written for another agent can be used here, unless it counts on tools only that agent has. The model starts each session knowing only the name and the description of each skill, and reads the rest when a request matches. You can also ask for one by name: `/release-notes since v1.2`.
 
 | Folder | For |
 | --- | --- |
 | `~/.config/isaacli/skills/<name>/` | yours, in every project |
 | `<project>/.agents/skills/<name>/` | one project, for everyone who works on it |
 
-When two have the same name, yours wins over the project's, and the project's over the one that comes with isaacli. A minimal one:
+When two have the same name, yours wins over the project's. A minimal one:
 
 ```markdown
 ---
@@ -299,7 +299,7 @@ description: Write the notes of a release. Use when the user asks for release no
 
 Other files in the folder are read by the model on demand. Inside the sandbox a script of a skill in your home folder cannot be run from where it is, because the sandbox does not show that folder: put it in the project. In the virtual machine it runs normally, and `isaacli vm` takes your skills in each time it opens. A skill of a project is text somebody else wrote: like `AGENTS.md`, it guides the model and cannot change the sandbox or the approvals.
 
-Three come with isaacli: `fix-bug`, `review-changes` and, only for `isaacli agent`, `short-video`, which writes an animated page and turns it into an MP4. `isaacli uninstall --purge` deletes the ones you wrote in `~/.config/isaacli/` along with the rest of that folder.
+None comes with isaacli. A skill costs time on every request that uses it, so compare the same request with it and without it before you keep one. `isaacli uninstall --purge` deletes the ones you wrote in `~/.config/isaacli/` along with the rest of that folder.
 
 Typing `/` on an empty prompt opens the command palette. Results filter while
 you type; arrow keys select and `Tab` inserts. The palette

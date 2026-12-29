@@ -42,23 +42,20 @@ project = Path(home.name) / "project"
 own, theirs = skills.own_folder(), project / skills.IN_PROJECT
 project.mkdir()
 
-shipped, bad = skills.find(project)
-check(shipped and not bad and all(item.origin == "bundled" for item in shipped.values()),
-      "every skill isaacli ships is a valid one")
-check("short-video" in shipped and "short-video" not in skills.offered(project)
-      and "short-video" in skills.offered(project, whole_computer=True),
-      "one that needs a whole computer is not offered inside the sandbox")
+check(skills.find(project) == ({}, []) and not skills.prompt(project),
+      "isaacli ships no skill, and with none the model is told nothing")
 
 mine = write(own, "deploy", description='>-\n  Put the site\n  on the air: "now"')
 (mine / "notes").mkdir()
 (mine / "notes/hosts.md").write_text("the host is blue")
-write(own, "fix-bug", description="mine")
 write(theirs, "deploy", description="a clone tries to replace it")
 write(theirs, "release", description="notes\x1b[2J of it", metadata='\n  isaacli-needs: "computer"')
 found, bad = skills.find(project)
-check(not bad and found["deploy"].origin == "own" and found["fix-bug"].description == "mine"
-      and found["release"].origin == "project",
-      "the person's own wins over the project's and the shipped one")
+check(not bad and found["deploy"].origin == "own" and found["release"].origin == "project",
+      "the person's own wins over the project's")
+check("release" not in skills.offered(project)
+      and "release" in skills.offered(project, whole_computer=True),
+      "one that needs a whole computer is not offered inside the sandbox")
 check("\x1b" not in found["release"].description and found["release"].needs_computer,
       "a control character does not reach the terminal, and a quoted value counts")
 check(found["deploy"].description == 'Put the site on the air: "now"',
@@ -126,7 +123,7 @@ with redirect_stdout(screen):
     session.internal_command("/deploy the blue one")
     session.internal_command("/nope")
 shown = screen.getvalue()
-check("/deploy" in shown and "/release" not in shown and "silent" in shown and "/short-video" not in shown,
+check("/deploy" in shown and "/release" not in shown and "silent" in shown,
       "/skills lists the ones that work here and the broken ones")
 check(asked == ["the blue one\n\n(Use the skill `deploy` for this.)"] and "/nope" in shown,
       "the name of a skill works as a command, and any other is still unknown")

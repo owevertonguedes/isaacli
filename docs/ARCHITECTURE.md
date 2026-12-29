@@ -27,7 +27,7 @@ install or any removal path.
 isaacli (launcher)
   -> tool_harness/cli.py (arguments, REPL and session)
      -> workspace_instructions.py (bounded workspace-root AGENTS.md loader)
-     -> skills.py + bundled_skills/ (guides the model reads when a task needs one)
+     -> skills.py (guides the model reads when a task needs one)
      -> setup_ollama.py (models, context, effort and API keys)
      -> cli_kaggle.py (Kaggle CLI lifecycle, explicit kernel push and URL discovery)
      -> cli_modal.py (Modal CLI, server deploy and removal)
@@ -57,7 +57,7 @@ worked on.
 | `tool_harness/setup_ollama.py` | shared engine selection, local setup, local models, context, reasoning and OpenAI-compatible API | Kaggle entries delegate to `cli_kaggle.run_kaggle`; context must not create `16k`/`32k` Ollama copies. |
 | `tool_harness/agent.py` | Ollama/API calls, streaming, normalisation and the tool loop | Ollama uses `/api/chat`; remote APIs use `/chat/completions`. |
 | `tool_harness/workspace_instructions.py` | loads the selected workspace's root `AGENTS.md` as bounded untrusted project text | It never walks above the workspace, loads `CLAUDE.md` or persists a copy. Built-in tool, approval, sandbox and safety rules stay first. |
-| `tool_harness/skills.py`, `bundled_skills/` | finds the skills of the person, of the project and of isaacli, and gives the model their names, then their text through `use_skill` | A project's skill never replaces one of the person, and no path leaves the folder of a skill. Names and descriptions are paid on every request, so they have a share of the window. |
+| `tool_harness/skills.py` | finds the skills of the person and of the project, and gives the model their names, then their text through `use_skill` | A project's skill never replaces one of the person, and no path leaves the folder of a skill. Names and descriptions are paid on every request, so they have a share of the window. |
 | `tool_harness/reading.py` | a long page in parts, or only the lines with certain words | Shared by `fetch_url` and the browser. What was left out is always said, with how to reach it. |
 | `tool_harness/tools.py` | schemas and implementations of the agent's tools | `fetch_url` is the general web reader; unapproved terminal commands stay offline in the sandbox. |
 | `tool_harness/execution.py` | classification, approval and confined execution of programs | Never add a shell, pipes or redirection as a UI shortcut. Never add a veto the user cannot see: once a command is approved, only the kernel says no. What the jail can reach outside the system directories is decided by `_toolchain_mounts` from the user's own PATH, always read-only; every refusal has a reason in `_mountable` and reaches `--debug`. The one directory PATH cannot declare is the user's Python site-packages (`_user_site_packages`), without which a `pip install --user` tool has a launcher on the PATH and no package to import. That PATH is the union of the process PATH and a login-shell snapshot read once per session (`_login_shell_path`), never one substituted for the other, because the PATH of whoever launched isaacli is the login shell's only from a terminal; the snapshot obeys the same refusals and its absence is reported, never silent. |
