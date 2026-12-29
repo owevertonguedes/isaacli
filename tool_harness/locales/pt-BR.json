@@ -786,7 +786,7 @@
   "cli.picture.clipboard_empty": "Não há imagem copiada. Para colar texto, use o atalho do próprio terminal (Ctrl+Shift+V).",
   "cli.picture.no_clipboard": "Para ler a imagem copiada falta um destes pacotes: {names}. Arrastar a imagem para o terminal funciona sem eles.",
   "cli.browser.usage": "uso: isaacli browser | isaacli browser remove",
-  "cli.browser.explain": "Isto baixa um navegador só do isaacli (Chromium, cerca de 470 MB no disco) para {path}. Com ele o modelo abre páginas que precisam de navegador de verdade, pesquisa na internet e usa sites. Ele não tem nenhum login seu, não vê seus arquivos e só alcança a internet pública. Ele pergunta antes de escrever numa página ou apertar um botão. `isaacli browser remove` tira tudo.",
+  "cli.browser.explain": "Isto baixa um navegador só do isaacli (Chromium, cerca de 470 MB no disco) para {path}. Com ele o modelo abre páginas que precisam de navegador de verdade, pesquisa na internet e usa sites. Ele não tem nenhum login seu, não abre sua pasta pessoal e só alcança a internet pública. Ele pergunta antes de escrever numa página ou apertar um botão. `isaacli browser remove` tira tudo.",
   "cli.browser.install": "Baixar",
   "cli.browser.cancel": "Agora não",
   "cli.browser.confirm": "Baixar o navegador? ",

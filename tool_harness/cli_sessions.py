@@ -86,7 +86,7 @@ OPERATING CONTEXT:
   commit, push or test worked when the output showed an error.
 - If git commit fails, stop and explain the error before trying to push.
 - Keep decisions and results short. The terminal shows a summary of the commands
-  and keeps the full output in the session log.
+  and keeps what you received in the session log.
 """
 
 

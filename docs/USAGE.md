@@ -310,7 +310,7 @@ line break without sending the message.
 
 ## Pictures
 
-With a model that sees images, put the picture's path in your message: type it, drag the file into the terminal, or press Ctrl+V to paste one you copied (this needs `wl-paste` or `xclip`). Up to three go in one message, and isaacli says which ones it attached. A picture larger than 1280 pixels is sent smaller when Pillow is installed, and as it is when it is not. A pasted picture is kept in isaacli's data folder, so that a resumed session still has it, and `isaacli uninstall --purge` deletes it. With a model that does not see images, isaacli tells you instead of sending the request.
+With a model that sees images, put the picture's path in your message: type it, drag the file into the terminal, or press Ctrl+V to paste one you copied (this needs `wl-paste` or `xclip`). Up to three go in one message, and isaacli says which ones it attached. A picture wider than 1280 pixels is sent smaller when Pillow is installed, and as it is when it is not. A pasted picture is kept in isaacli's data folder, so that a resumed session still has it, and `isaacli uninstall --purge` deletes it. With a model that does not see images, isaacli tells you instead of sending the request.
 
 ## Permissions
 
@@ -376,7 +376,7 @@ rejects local, private and reserved destinations, ignores proxy configuration
 and caps the download size. A long page comes in parts sized for the model's window, and the model can ask for
 the next part or only for the lines with certain words.
 
-`isaacli browser` downloads a browser of isaacli's own (Chromium, about 470 MB), and from the next session on it takes the place of `fetch_url`. The model can then search the web, open pages that need JavaScript, follow links and use a site. It has none of your logins, runs in a `bwrap` box without your home folder, and reaches only the public internet: not this computer, not your home network. Reading and following a link do not ask. Typing into a page and pressing a button do, with the same four choices as a command. Some sites refuse automated browsers, and then the model says so. `isaacli browser remove` takes everything away.
+`isaacli browser` downloads a browser of isaacli's own (Chromium, about 470 MB), and from the next session on it takes the place of `fetch_url`. The model can then search the web, open pages that need JavaScript, follow links and use a site. It has none of your logins, runs in a `bwrap` box without your home folder, and is given only a proxy that refuses this computer and your home network ([what that does and does not cover](SECURITY.md#what-the-browser-can-reach)). Reading and following a link do not ask. Typing into a page and pressing a button do, with the same four choices as a command. Some sites refuse automated browsers, and then the model says so. `isaacli browser remove` takes everything away.
 
 Commands that run on their own are offline: nothing you were not shown reaches
 the network. `curl` is off the default allowlist, so `fetch_url` remains the
@@ -428,7 +428,9 @@ Each thing the agent does is one line: what it read, the command it ran, the fil
 it edited with removed lines in red and added ones in green. Long results are
 folded, with the number of lines left out. `Ctrl+O` at the prompt opens
 everything the last request did, in full, on a screen that `q` closes; `/show 3`
-prints one action. Nothing is lost by folding: the session file has it all.
+prints one action. Nothing is lost by folding: the
+session file has everything the model received. A command output too long for
+the window is cut before that, and both say where.
 
 While a response streams, one transient line reports approximate live
 tokens/second and the end of what the model is thinking. Each thought then stays

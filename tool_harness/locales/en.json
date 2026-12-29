@@ -786,7 +786,7 @@
   "cli.picture.clipboard_empty": "There is no picture in the clipboard. For text, use the terminal's own paste (Ctrl+Shift+V).",
   "cli.picture.no_clipboard": "Reading the clipboard needs one of these packages: {names}. Dragging the picture into the terminal works without them.",
   "cli.browser.usage": "usage: isaacli browser | isaacli browser remove",
-  "cli.browser.explain": "This downloads a browser of isaacli's own (Chromium, about 470 MB on disk) into {path}. With it the model can open pages that need a real browser, search the web and use sites. It has no logins of yours, sees none of your files and reaches only the public internet. It asks before typing into a page or pressing a button. `isaacli browser remove` takes it away.",
+  "cli.browser.explain": "This downloads a browser of isaacli's own (Chromium, about 470 MB on disk) into {path}. With it the model can open pages that need a real browser, search the web and use sites. It has no logins of yours, cannot open your home folder and reaches only the public internet. It asks before typing into a page or pressing a button. `isaacli browser remove` takes it away.",
   "cli.browser.install": "Download it",
   "cli.browser.cancel": "Not now",
   "cli.browser.confirm": "Download the browser? ",
