@@ -123,6 +123,18 @@ COMPACTED_SHARE = 0.4
 # the conversation, whole, right above it.
 SUMMARY_ARGUMENTS = 80
 COMPACTED_PREFIX = "... ISAACLI COMPACTED THIS RESULT"
+# Asked before a result the current request still needs leaves the window. Without
+# it a task that reads more than the window holds never ends: a model given 14
+# transcripts read them for 30 minutes, over and over, and condensed two.
+NOTES_REQUEST = (
+    "[isaacli, not the user] This conversation is full and the oldest tool results "
+    "above are about to leave it. Write down what the current request needs from "
+    "them: facts, names, numbers, and which file or page each came from. Then list "
+    "what is already done and what is left. Leave out what an earlier note already "
+    "says. At most 400 words, as plain text, without calling a tool.")
+NOTES_PREFIX = "\nYOUR NOTES from everything read until here (do not read it again for this):\n"
+# The answer above, and the little thinking that comes before it.
+NOTES_SHARE = 0.1
 
 
 # What one screen costs the window: measured 2026-12-25 on Muse Glimmer 1.5 with
@@ -132,13 +144,28 @@ IMAGE_TOKENS = 1100
 IMAGES_KEPT = 3
 
 
+def _images(msg):
+    """The pictures of one message: a tool takes one, a person may send several."""
+    held = msg.get("_image") or []
+    return [held] if isinstance(held, str) else held
+
+
+def _forget_older_images(messages):
+    """Only the last few pictures are ever sent, so only those are kept."""
+    room = IMAGES_KEPT
+    for msg in reversed(messages):
+        held = _images(msg)
+        if len(held) > room:
+            msg["_image"] = held[len(held) - room:]
+        room -= len(_images(msg))
+
+
 def estimate_tokens(messages):
     """A cheap upper hand on how much of the window these messages occupy."""
     chars = 0
     for msg in messages:
         chars += len(msg.get("content") or "") + len(msg.get("_thinking") or "")
-        if msg.get("_image"):
-            chars += IMAGE_TOKENS * CHARS_PER_TOKEN
+        chars += len(_images(msg)) * IMAGE_TOKENS * CHARS_PER_TOKEN
         for tc in msg.get("tool_calls") or []:
             arguments = (tc.get("function") or {}).get("arguments")
             chars += len(arguments if isinstance(arguments, str)
@@ -155,6 +182,73 @@ def _compactable(msg):
     """
     return (msg.get("role") == "tool"
             and not (msg.get("content") or "").startswith(COMPACTED_PREFIX))
+
+
+def _requests(messages):
+    """(start, end) of each request, from the oldest. The last is the current one.
+
+    One that never got its final answer is not over: "continue" after the step
+    limit is the same work, and what it had found out is still needed.
+    """
+    spans, start, end = [], len(messages), 0
+    for position, msg in enumerate(messages):
+        if msg.get("role") == "user" and (end or start == len(messages)):
+            if end:
+                spans.append((start, end))
+            start, end = position, 0
+        elif msg.get("role") == "assistant":
+            # Up to the answer: a note of the program after it is not part of it.
+            final = msg.get("content") and not msg.get("tool_calls")
+            end = position + 1 if final and position > start else 0
+    return spans + [(start, len(messages))]
+
+
+def _finished_requests(messages):
+    """The requests before the current one that still have their steps."""
+    return [(start, end) for start, end in _requests(messages)[:-1]
+            if any(msg.get("tool_calls") for msg in messages[start:end])]
+
+
+# How many steps of a finished request its note names, the last ones.
+NOTED_STEPS = 20
+
+
+def _folded(request):
+    """A finished request without its steps: what was asked, done and answered.
+
+    Results alone are not what fills a long conversation. The pages the model
+    wrote are in its own calls, which nothing summarised, so the window stayed
+    over its line for good: every step compacted what had just been read, before
+    the model saw it, and the server read the whole conversation again.
+    The note goes in the request and not in the answer, because a model copies
+    the shape of its own earlier answers.
+    """
+    answered = _answered_calls(request)
+    steps = []
+    for msg in request:
+        if id(msg) not in answered:
+            continue
+        call, result = answered[id(msg)], msg.get("content") or ""
+        try:
+            arguments = json.loads(call["arguments"])
+        except json.JSONDecodeError:
+            arguments = {}
+        target = next((str(arguments[key]) for key in ("path", "cmd", "url")
+                       if arguments.get(key)), "") if isinstance(arguments, dict) else ""
+        if len(target) > SUMMARY_ARGUMENTS:
+            target = target[:SUMMARY_ARGUMENTS] + "..."
+        failed = _failed(result) or (result.startswith(COMPACTED_PREFIX)
+                                     and ") FAILED and returned " in result)
+        steps.append(f"{call['name']}({target})" + (" failed" if failed else ""))
+    left_out = len(steps) - NOTED_STEPS
+    note = (f"[isaacli: this request is finished, and its {len(steps)} steps left the "
+            f"conversation to make room. They were: "
+            + (f"{left_out} earlier ones; " if left_out > 0 else "")
+            + "; ".join(steps[-NOTED_STEPS:])
+            + ". What they wrote is on disk. Repeat a step to see its result again.]")
+    asked = [msg.get("content") or "" for msg in request if msg.get("role") == "user"]
+    return [{"role": "user", "content": "\n\n".join([*asked, note])},
+            {"role": "assistant", "content": request[-1]["content"]}]
 
 
 def context_report(messages, num_ctx, measured=0, measured_upto=0):
@@ -196,26 +290,38 @@ def context_report(messages, num_ctx, measured=0, measured_upto=0):
         # CONTEXT_INPUT_SHARE and the read share happen to sum to one; they
         # answer different questions and are kept apart for when they do not.
         "approaching": bool(num_ctx) and used + headroom > num_ctx,
-        "compactable": sum(1 for msg in messages if _compactable(msg)),
+        "compactable": (sum(1 for msg in messages if _compactable(msg))
+                        + len(_finished_requests(messages))),
     }
 
 
-def _tool_call_index(messages):
-    """Which call each tool result answers, so a summary can name it."""
-    index = {}
+def _answered_calls(messages):
+    """The call each tool result answers, by the identity of the result.
+
+    In the order they came: a server that numbers its calls again in every
+    answer gives the same id to many of them.
+    """
+    waiting, answered = {}, {}
     for msg in messages:
         for tc in msg.get("tool_calls") or []:
             function = tc.get("function") or {}
             arguments = function.get("arguments")
-            index[tc.get("id")] = {
+            waiting.setdefault(tc.get("id"), []).append({
                 "name": function.get("name") or "",
                 "arguments": arguments if isinstance(arguments, str)
                 else json.dumps(arguments or {}),
-            }
-    return index
+            })
+        if msg.get("role") == "tool" and waiting.get(msg.get("tool_call_id")):
+            answered[id(msg)] = waiting[msg.get("tool_call_id")].pop(0)
+    return answered
 
 
-def _summarise_result(msg, index, num_ctx):
+def _failed(result):
+    code = re.search(r"\(exit code: (\d+)\)\s*$", result)
+    return result.startswith("ERROR") or bool(code and code[1] != "0")
+
+
+def _summarise_result(msg, answered, num_ctx):
     """What takes the place of a result: a summary, never a hole.
 
     Telling the model only that something was removed leaves it unable to decide
@@ -224,7 +330,7 @@ def _summarise_result(msg, index, num_ctx):
     nothing to produce, and cannot summarise anything wrongly, which a model
     written summary of the same bytes could.
     """
-    call = index.get(msg.get("tool_call_id")) or {}
+    call = answered.get(id(msg)) or {}
     content = msg.get("content") or ""
     stripped = content.strip()
     opening = stripped.splitlines()[0][:120] if stripped else ""
@@ -233,13 +339,13 @@ def _summarise_result(msg, index, num_ctx):
         arguments = arguments[:SUMMARY_ARGUMENTS] + "..."
     return (
         f"{COMPACTED_PREFIX}: {call.get('name') or 'a tool'}({arguments}) "
-        f"returned {len(content)} characters, too many for the {num_ctx} token "
-        f"window. It began: {opening} ... Nothing on disk changed. Run the same "
-        f"call again for all of it.")
+        f"{'FAILED and ' if _failed(content) else ''}returned {len(content)} characters, too many for the {num_ctx} token "
+        f"window. It began: {opening} ... Nothing on disk changed. Run the "
+        f"same call again if you need something that no note has.")
 
 
 def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
-                   measured=0, measured_upto=0, manage=True):
+                   measured=0, measured_upto=0, manage=True, take_notes=None):
     """Offer to compact before the window overflows, and never take without asking.
 
     Without something here, one `read_file` of a large source file ends the turn:
@@ -255,9 +361,18 @@ def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
     hidden. `on_pressure` receives the numbers while everything is still intact
     and answers whether to compact; without it there is nobody to ask, which is
     the measurement scripts, and then it compacts and the log names what went.
+
+    `take_notes` receives the messages as they were and answers with the model's
+    notes on them, asked only when the request being worked on loses a result.
     """
     if not num_ctx:
         return []
+    # As the server last saw them, so that it does not read them again to write
+    # the notes. What came after that has not been used yet, and stays.
+    last = max((position for position, msg in enumerate(messages)
+                if msg.get("role") == "assistant"), default=0)
+    before = [dict(msg) for msg in messages[:last]] if take_notes else None
+    newest = estimate_tokens(messages[last:])
     report = context_report(messages, num_ctx, measured, measured_upto)
     if manage and (report["over"] or report["approaching"]):
         # Older thoughts go first and without a question: they are not part of
@@ -305,7 +420,7 @@ def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
     if on_pressure is not None and not on_pressure(report):
         debug.note("agent.fit_to_context", "compaction was offered and declined")
         return []
-    index = _tool_call_index(messages)
+    answered = _answered_calls(messages)
     used, summaries = report["used"], []
     # Stopping at `budget` is what made the offer do nothing: it is the line
     # that triggered the check, so the loop found it already satisfied and broke
@@ -315,36 +430,83 @@ def fit_to_context(messages, num_ctx, on_pressure=None, on_note=None,
     # below it is the room one more tool result needs, which is the same number
     # the trigger reserves, so nothing new is chosen here.
     #
-    # A result newer than the model's last message has not been read by it yet.
-    # Those are only touched when the older ones were not enough to end the
-    # pressure, and only as far as that takes.
+    # Oldest use first: the results of finished requests, then the rest of those
+    # requests, and only then what the current one is working with. A result
+    # newer than the model's last message has not been read by it yet, so those
+    # are only touched when nothing else ended the pressure, and only as far as
+    # that takes.
     needed = report["budget"] - report["headroom"]
     target = min(needed, int(num_ctx * COMPACTED_SHARE))
+
+    def summarise(positions, limit):
+        nonlocal used
+        for msg in [messages[position] for position in positions]:
+            if used <= limit:
+                break
+            if not _compactable(msg):
+                continue
+            content = msg.get("content") or ""
+            before = int(len(content) / CHARS_PER_TOKEN)
+            summary = _summarise_result(msg, answered, num_ctx)
+            # A summary longer than what it replaces buys nothing and costs the
+            # window. Leaving the result whole is the honest outcome, and it stays
+            # compactable so nothing here pretends the work was done.
+            if len(summary) >= len(content):
+                continue
+            msg["content"] = summary
+            used -= len(_images(msg)) * IMAGE_TOKENS
+            msg.pop("_image", None)
+            # The measured base still counts what this message used to be, so the
+            # saving is subtracted from it rather than the whole thing recounted
+            # from characters, which would throw the one real number away.
+            used -= before - int(len(summary) / CHARS_PER_TOKEN)
+            summaries.append(summary)
+
+    def current():
+        return _requests(messages)[-1][0]
+
+    summarise(range(current()), target)
+    moved = 0
+    for start, end in _finished_requests(messages):
+        if used <= target:
+            break
+        start, end = start - moved, end - moved
+        folded = _folded(messages[start:end])
+        saved = estimate_tokens(messages[start:end]) - estimate_tokens(folded)
+        if saved <= 0:
+            continue
+        used -= saved
+        moved += end - start - len(folded)
+        messages[start:end] = folded
+        summaries.append(folded[0]["content"])
     unread = max((position for position, msg in enumerate(messages)
                   if msg.get("role") == "assistant"), default=-1)
-    for position, msg in enumerate(messages):
-        if used <= (needed if position > unread else target):
-            break
-        if not _compactable(msg):
-            continue
-        content = msg.get("content") or ""
-        before = int(len(content) / CHARS_PER_TOKEN)
-        summary = _summarise_result(msg, index, num_ctx)
-        # A summary longer than what it replaces buys nothing and costs the
-        # window. Leaving the result whole is the honest outcome, and it stays
-        # compactable so nothing here pretends the work was done.
-        if len(summary) >= len(content):
-            continue
-        msg["content"] = summary
-        msg.pop("_image", None)
-        # The measured base still counts what this message used to be, so the
-        # saving is subtracted from it rather than the whole thing recounted
-        # from characters, which would throw the one real number away.
-        used -= before - int(len(summary) / CHARS_PER_TOKEN)
-        summaries.append(summary)
+    already = {id(msg) for msg in messages if not _compactable(msg)}
+    summarise(range(current(), unread + 1), target)
+    lost = [msg for msg in messages[current():unread + 1]
+            if id(msg) not in already and not _compactable(msg)]
+    summarise(range(max(current(), unread + 1), len(messages)), needed)
+    if lost and take_notes:
+        # A server refuses a request that leaves no room for its answer.
+        room = (report["used"] - newest + estimate_tokens([{"content": NOTES_REQUEST}])
+                + num_ctx * NOTES_SHARE) <= num_ctx
+        if not room:
+            debug.note("agent.fit_to_context", "no room left to ask for notes")
+        notes = take_notes(before) if room else ""
+        # Known limit: notes only add up, about 800 tokens for each 60 KB read. When
+        # they alone fill the window the task is back to reading again; merging
+        # the older ones is the way out if tasks that long turn up.
+        size = estimate_tokens([{"content": NOTES_PREFIX + notes}])
+        if notes and used + size <= report["budget"]:
+            lost[-1]["content"] += NOTES_PREFIX + notes
+            used += size
+            debug.note("agent.fit_to_context", f"the model's notes: {notes}")
+        elif notes:
+            debug.note("agent.fit_to_context",
+                       f"{size} tokens of notes do not fit: {used} in use")
     if summaries:
         debug.note("agent.fit_to_context",
-                   f"compacted {len(summaries)} tool result(s) to fit {target} "
+                   f"compacted {len(summaries)} part(s) to fit {target} "
                    f"tokens of a {num_ctx} token window: "
                    + "; ".join(summary.split(" returned ")[0] for summary in summaries))
     else:
@@ -1221,12 +1383,33 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
     # these messages that request carried. Together they are the one real number
     # about where this conversation stands in its window.
     measured, measured_upto = 0, 0
+
+    def take_notes(messages):
+        asked = messages + [{"role": "user", "content": NOTES_REQUEST}]
+        # The same tools and effort as every other call: the server keeps what it
+        # has read only while the beginning is the same.
+        same = dict(use_tools=use_tools, tools_schema=tools_schema or tools.SCHEMA,
+                    thinking=thinking, temperature=temperature,
+                    max_output_tokens=int(num_ctx * NOTES_SHARE))
+        if (provider or {}).get("provider") == "openai_compatible":
+            answer = call_api(model, asked, api_key=provider.get("api_key"),
+                              base_url=provider.get("base_url"), seed=seed, **same)
+        else:
+            answer = call(model, asked, num_ctx=num_ctx, **same)
+        _add_usage(total_usage, answer.get("_usage"))
+        notes = (answer.get("content") or "").strip()
+        if not notes:
+            debug.note("agent.take_notes", "the model wrote no notes "
+                       f"({len(answer.get('tool_calls') or [])} tool call(s) instead)")
+        return notes
+
     for step in range(max_steps):
         if on_working:
             on_working()
         if fit_to_context(msgs, num_ctx, on_pressure=on_context_pressure,
                           on_note=on_context_note, measured=measured,
-                          measured_upto=measured_upto, manage=manage_context):
+                          measured_upto=measured_upto, manage=manage_context,
+                          take_notes=take_notes):
             # The count described messages that are no longer what they were,
             # so it is dropped rather than reused as if it still applied.
             measured, measured_upto = 0, 0

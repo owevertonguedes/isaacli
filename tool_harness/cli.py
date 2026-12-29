@@ -958,6 +958,8 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
 
 _COMMAND_SUBCOMMANDS = {"setup", "install", "uninstall", "kaggle", "modal", "vm",
                         "agent"}
+# A person is there to stop it: this only ends a model that never finishes.
+MAX_STEPS = 40
 # A task on a whole computer is many small steps: look, act, look again.
 AGENT_MAX_STEPS = 150
 
@@ -1187,7 +1189,7 @@ def main(argv=None):
     # The step-limit message tells the user to raise the ceiling with this
     # exact flag, so hiding it from --help made the program contradict itself.
     ap.add_argument("--max-steps", type=int,
-                    default=AGENT_MAX_STEPS if agent_requested else 12,
+                    default=AGENT_MAX_STEPS if agent_requested else MAX_STEPS,
                     help=t("cli.args.max_steps"))
     # Registered so --help documents it; the value is already applied above,
     # because the flag was removed from the list before any parsing.

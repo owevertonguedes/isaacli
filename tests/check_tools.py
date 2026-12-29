@@ -674,6 +674,66 @@ check(agent.fit_to_context(untouched_tiny, 32_768,
       and tiny_notes == [("no_shrink", 0)],
       "a result smaller than its own summary is left alone, and that is reported")
 
+# A long conversation of finished requests, filled by what the model wrote itself.
+# Its own calls were never summarised, so the window stayed over its line: every
+# step compacted the result just read, before the model saw it.
+def call(number, name, arguments, result):
+    return [{"role": "assistant", "content": "", "tool_calls": [{
+                "id": f"c{number}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}]},
+            {"role": "tool", "tool_call_id": f"c{number}", "content": result}]
+
+
+long_talk = [{"role": "system", "content": "rules"}]
+for number in range(9):
+    long_talk += [{"role": "user", "content": f"request {number}"},
+                  *call(number, "write_file", {"path": f"page{number}.html",
+                                               "content": "word " * 2200}, "OK: wrote it"),
+                  *call(f"{number}b", "run_command", {"cmd": f"test {number}"},
+                        "x" * 900 + "\n(exit code: 1)"),
+                  {"role": "assistant", "content": f"answer {number}"}]
+fresh = "name,price\n" + "\n".join(f"product {n},3.95" for n in range(20))
+# Stopped at the step limit and told to go on: one request, not two.
+found = "the fee is 29 " + "z" * 900
+long_talk += [{"role": "user", "content": "one page for each"},
+              *call("found", "fetch_url", {"url": "https://a.example"}, found),
+              {"role": "user", "content": "continue"},
+              *call("now", "read_file", {"path": "products.csv"}, fresh)]
+noted = agent.fit_to_context(long_talk, 32_768)
+state = agent.context_report(long_talk, 32_768)
+said = "\n".join(msg.get("content") or "" for msg in long_talk)
+check(noted and state["used"] <= 32_768 * agent.COMPACTED_SHARE,
+      f"finished requests are folded until the window has room ({state['used']} tokens)")
+check(found in said, "what a request found before a \"continue\" is still there after it")
+check(long_talk[-1]["content"] == fresh, "and the result just read reaches the model whole")
+check(all(f"request {n}" in said and f"answer {n}" in said for n in range(9))
+      and "write_file(page0.html); run_command(test 0) failed" in said,
+      "what was asked, answered and done stays, with what failed")
+check(agent.fit_to_context(long_talk, 32_768) == []
+      and [msg["role"] for msg in long_talk[:3]] == ["system", "user", "assistant"],
+      "and the next step has nothing to compact")
+# The same id for every call, a note of the program after an answer, and a request
+# whose note would be longer than what it did.
+same_ids = [{"role": "system", "content": "rules"}, {"role": "user", "content": "short"},
+            *call(0, "list_dir", {"path": "."}, "a"), {"role": "assistant", "content": "ok"}]
+for number in range(4):
+    same_ids += [{"role": "user", "content": f"request {number}"},
+                 *call(0, "write_file", {"path": f"a{number}", "content": "word " * 6000}, "OK: w"),
+                 *call(0, "read_file", {"path": f"b{number}"}, "ERROR: gone"),
+                 {"role": "assistant", "content": f"answer {number}"},
+                 {"role": "system", "content": f"moved to {number}"}]
+same_ids += [{"role": "user", "content": "now"}]
+agent.fit_to_context(same_ids, 32_768)
+said = "\n".join(msg.get("content") or "" for msg in same_ids)
+check(all(f"answer {n}" in said and f"moved to {n}" in said for n in range(4))
+      and "its 2 steps" in said and "write_file(a0); read_file(b0) failed." in said,
+      "calls with one id are told apart, and a note after the answer stays")
+check(same_ids[1]["content"] == "short" and same_ids[3]["content"] == "a",
+      "a request shorter than its own note is left as it was")
+ids = {tc["id"] for msg in long_talk for tc in msg.get("tool_calls") or []}
+check(ids == {msg["tool_call_id"] for msg in long_talk if msg["role"] == "tool"},
+      "every call that stayed still has its result")
+
 # The task itself is never compactable, and a task that does not fit is a refusal
 # with the numbers, not a silent shrinking of what the user asked for. This is
 # the case that kept the dense model out of Part A of task 036.
@@ -689,6 +749,66 @@ check(agent.fit_to_context(untouched_request, 32_768,
                            on_pressure=lambda report: True) == []
       and untouched_request[1]["content"] == oversized[1]["content"],
       "the user's own request is never compacted, not even when it is what does not fit")
+
+# A task that reads more than the window holds: what leaves it is noted first, by a
+# model that still sees all of it, and the notes stay through the next compaction.
+reading = [{"role": "system", "content": "rules"}, {"role": "user", "content": "condense all"}]
+for number in range(10):
+    reading += call(f"r{number}", "read_file", {"path": f"t{number}"}, f"fact {number} " * 1300)
+reading[2]["_thinking"] = reading[4]["_thinking"] = "a thought"
+as_sent, asked = [dict(msg) for msg in reading], []
+agent.fit_to_context(
+    reading, 32_768, take_notes=lambda messages: asked.append(messages) or "t0 says fact 0")
+check(asked == [as_sent[:-2]] and any("t0 says fact 0" in msg["content"] for msg in reading),
+      "notes are asked of the conversation exactly as the server already read it")
+for number in range(10, 17):
+    reading += call(f"r{number}", "read_file", {"path": f"t{number}"}, f"fact {number} " * 1300)
+agent.fit_to_context(reading, 32_768, take_notes=lambda messages: "t12 says fact 12")
+said = "\n".join(msg.get("content") or "" for msg in reading)
+check("t0 says fact 0" in said and "t12 says fact 12" in said and "fact 16 fact 16" in said,
+      "earlier notes stay, and so does the result that was just read")
+crowded = [dict(msg) for msg in as_sent] + call("big", "read_file", {"path": "big"}, "x" * 28_000)
+agent.fit_to_context(crowded, 32_768, take_notes=lambda messages: "all ten")
+check("all ten" in "\n".join(msg.get("content") or "" for msg in crowded),
+      "a large result just read does not take the room the notes need")
+crowded = [dict(msg) for msg in as_sent] + call("big", "read_file", {"path": "big"}, "x" * 28_000) \
+    + call("last", "list_dir", {"path": "."}, "a")
+agent.fit_to_context(crowded, 32_768, take_notes=lambda messages: 1 / 0)
+check(any(msg["content"].startswith(agent.COMPACTED_PREFIX) for msg in crowded),
+      "with no room for an answer no notes are asked, and it still compacts")
+crowded = [dict(msg) for msg in as_sent] + call("big", "read_file", {"path": "big"}, "x" * 20_000)
+agent.fit_to_context(crowded, 32_768, take_notes=lambda messages: "n" * 60_000)
+check(agent.context_report(crowded, 32_768)["used"] <= 32_768 * agent.CONTEXT_INPUT_SHARE,
+      "notes that would fill the window again are left out")
+asked.clear()
+agent.fit_to_context([{"role": "system", "content": "rules"}, {"role": "user", "content": "read"},
+                      *call("only", "read_file", {"path": "big"}, "x" * 200_000)],
+                     32_768, take_notes=lambda messages: asked.append(messages))
+check(asked == [], "no notes are asked of a result the model has not seen")
+agent.fit_to_context([dict(msg) for msg in as_sent] + [
+    {"role": "assistant", "content": "done"}, {"role": "user", "content": "thanks"}],
+    32_768, take_notes=lambda messages: asked.append(messages))
+check(asked == [], "a request that is over needs no notes")
+
+original_call_api, noted_with = agent.call_api, []
+def _full_then_done(model, messages, **kwargs):
+    noted_with.append((messages, kwargs))
+    return {"role": "assistant", "content": "NOTED" if messages[-1]["content"]
+            == agent.NOTES_REQUEST else "done", "_usage": {"prompt_eval_count": 7}}
+try:
+    agent.call_api = _full_then_done
+    full = [dict(msg) for msg in as_sent]
+    ended = agent.run("continue", "m", verbose=False, history=full, num_ctx=32_768, thinking="low",
+                      provider={"provider": "openai_compatible", "base_url": "http://127.0.0.1:1/v1"})
+finally:
+    agent.call_api = original_call_api
+    tools.set_read_budget(None)
+check(len(noted_with) == 2 and noted_with[0][1]["thinking"] == "low"
+      and noted_with[0][1]["tools_schema"] == noted_with[1][1]["tools_schema"]
+      and "NOTED" in "\n".join(msg.get("content") or "" for msg in noted_with[1][0])
+      and not any(msg.get("content") == agent.NOTES_REQUEST for msg in full)
+      and ended["usage"]["prompt_eval_count"] == 14,
+      "the loop asks with the same tools and effort, counts it, and leaves no trace of the question")
 
 # The two limits are only worth anything if the window reaches them, so this
 # runs the loop itself with a stubbed endpoint and reads the cap afterwards.

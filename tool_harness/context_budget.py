@@ -135,6 +135,8 @@ DECLARED = {
         "CHARS_PER_TOKEN": "re-exported from here so there is one ratio, not two",
         "COMPACTED_SHARE": "how much of the window a compaction leaves occupied, "
                            "which is a share of it already",
+        "NOTES_SHARE": "how much of the window the model's own notes may take, "
+                       "which is a share of it already",
         "SUMMARY_ARGUMENTS": "shape of the line that replaces a result, not a "
                              "limit on what the model may read",
         "CONTEXT_INPUT_SHARE": "how much of the window the request may occupy, "

@@ -397,6 +397,12 @@ before the internal field names were translated to English, remain resumable.
 `/clear` resets only the conversation context. `/new` closes the current session
 log and starts a fresh one with a new ID, recording the link between them.
 
+### Long conversations
+
+A model reads at most what fits in its window. When a conversation gets close to that, isaacli shows the numbers and asks before it compacts. Requests already finished go first and are replaced by what you asked, the steps taken and the answer. If the request being worked on also has to give up something it read, the model first writes its own notes on it, and those stay. That is how a task with more material than the window holds can still reach its end. Everything remains whole in the saved session.
+
+One request may take 40 steps before it stops unfinished; `--max-steps` changes that, and "continue" goes on from there.
+
 ## Terminal behaviour
 
 The REPL runs on the main screen and clears it on start, so the shell that
