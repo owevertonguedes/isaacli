@@ -19,7 +19,9 @@ from pathlib import Path
 import agent
 import computer
 import config
+import debug
 import local_models
+import pictures
 import skills
 import terminal_ui
 import workspace_instructions
@@ -204,6 +206,12 @@ def _load_session(session_id):
             transcript = []
         elif kind == "user" and isinstance(event.get("content"), str):
             history.append({"role": "user", "content": event["content"]})
+            for path in event.get("pictures") or []:
+                try:
+                    history[-1].setdefault("_image", []).append(
+                        pictures.data_url(Path(path)))
+                except (OSError, ValueError) as error:
+                    debug.note("cli_sessions._load_session", f"{path}: {error}")
             transcript.append(("user", event["content"]))
         elif kind == "tool_start":
             tool_number += 1

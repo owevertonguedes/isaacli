@@ -775,5 +775,11 @@
   "cli.modal.uninstall.confirm": "Apagar da conta também? [s/N]: ",
   "cli.modal.uninstall.kept": "Mantido na conta. Dá para apagar em modal.com/apps e modal.com/storage.",
   "cli.modal.uninstall.done": "Modal removida desta máquina.",
-  "cli.uninstall.modal.warning": "PERIGO: isto apaga permanentemente todos os dados do isaacli e o programa da Modal instalado pelo isaacli. O que está na sua conta da Modal aparece antes numa lista e só é apagado se você confirmar."
+  "cli.uninstall.modal.warning": "PERIGO: isto apaga permanentemente todos os dados do isaacli e o programa da Modal instalado pelo isaacli. O que está na sua conta da Modal aparece antes numa lista e só é apagado se você confirmar.",
+  "cli.picture.attached": "[imagem: {name}]",
+  "cli.picture.blind": "{model} não enxerga imagens, então nada foi enviado. Escolha um modelo com visão em /setup.",
+  "cli.picture.unreadable": "Não consegui ler a imagem {name}, então nada foi enviado: {reason}",
+  "cli.picture.too_many": "Só as {limit} primeiras imagens foram enviadas; as outras ficaram como texto.",
+  "cli.picture.clipboard_empty": "Não há imagem copiada. Para colar texto, use o atalho do próprio terminal (Ctrl+Shift+V).",
+  "cli.picture.no_clipboard": "Para ler a imagem copiada falta um destes pacotes: {names}. Arrastar a imagem para o terminal funciona sem eles."
 }

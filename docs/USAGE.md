@@ -308,6 +308,10 @@ into its own data directory and restarts. If that fails it says so, and GNU
 Readline `Tab` completion is the fallback. `Alt+Enter` inserts a
 line break without sending the message.
 
+## Pictures
+
+With a model that sees images, put the picture's path in your message: type it, drag the file into the terminal, or press Ctrl+V to paste one you copied (this needs `wl-paste` or `xclip`). Up to three go in one message, and isaacli says which ones it attached. A picture larger than 1280 pixels is sent smaller when Pillow is installed, and as it is when it is not. A pasted picture is kept in isaacli's data folder, so that a resumed session still has it, and `isaacli uninstall --purge` deletes it. With a model that does not see images, isaacli tells you instead of sending the request.
+
 ## Permissions
 
 Terminal commands are always shown before execution.

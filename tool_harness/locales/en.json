@@ -775,5 +775,11 @@
   "cli.modal.uninstall.confirm": "Delete it from the account too? [y/N]: ",
   "cli.modal.uninstall.kept": "Kept in the account. You can delete it at modal.com/apps and modal.com/storage.",
   "cli.modal.uninstall.done": "Modal removed from this machine.",
-  "cli.uninstall.modal.warning": "DANGER: this permanently deletes all isaacli data and the Modal command line installed by isaacli. What is in your Modal account is listed first and deleted only if you confirm."
+  "cli.uninstall.modal.warning": "DANGER: this permanently deletes all isaacli data and the Modal command line installed by isaacli. What is in your Modal account is listed first and deleted only if you confirm.",
+  "cli.picture.attached": "[picture: {name}]",
+  "cli.picture.blind": "{model} cannot see pictures, so nothing was sent. Choose a model with vision in /setup.",
+  "cli.picture.unreadable": "The picture {name} could not be read, so nothing was sent: {reason}",
+  "cli.picture.too_many": "Only the first {limit} pictures were sent; the others stayed as text.",
+  "cli.picture.clipboard_empty": "There is no picture in the clipboard. For text, use the terminal's own paste (Ctrl+Shift+V).",
+  "cli.picture.no_clipboard": "Reading the clipboard needs one of these packages: {names}. Dragging the picture into the terminal works without them."
 }

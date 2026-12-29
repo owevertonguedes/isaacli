@@ -551,10 +551,13 @@ def _messages_for_openai(messages, base_url=None):
         for msg in out:
             if msg.get("_thinking"):
                 msg["reasoning_content"] = msg["_thinking"]
-    for msg in [msg for msg in out if msg.get("_image")][-IMAGES_KEPT:]:
-        msg["content"] = [
-            {"type": "text", "text": msg.get("content") or ""},
-            {"type": "image_url", "image_url": {"url": msg["_image"]}}]
+    _forget_older_images(out)
+    for msg in out:
+        if _images(msg):
+            msg["content"] = [
+                {"type": "text", "text": msg.get("content") or ""},
+                *({"type": "image_url", "image_url": {"url": url}}
+                  for url in _images(msg))]
     for msg in out:
         for key in list(msg):
             if key.startswith("_"):
@@ -1344,8 +1347,9 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
         is_changing_tool=None, changing_tool_succeeded=None, on_progress=None,
         temperature=0.0, seed=None, on_context_note=None,
         on_context_pressure=None, manage_context=True, max_output_tokens=None,
-        on_reading=None):
+        on_reading=None, images=None):
     """on_token(chunk): text streaming.
+    images: data URLs of the pictures that go with the request.
     on_tool_before(name, args): BEFORE running. If it returns a string, that
       string replaces the tool execution (used by the CLI to approve/deny
       commands before they reach the executor).
@@ -1363,6 +1367,9 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
             {"role": "system", "content": TOOLS_KNOWLEDGE},
             {"role": "user", "content": request},
         ]
+    if images:
+        msgs[-1]["_image"] = list(images)
+        _forget_older_images(msgs)
     calls = []
     total_usage = {"prompt_eval_count": 0, "eval_count": 0,
                    "total_duration": 0, "eval_duration": 0}
@@ -1582,11 +1589,8 @@ def run(request, model, max_steps=8, use_tools=True, verbose=True,
             image = computer.take_image()
             if image:
                 answer["_image"] = image
-                # Only the last few are ever sent, so only those are kept.
-                for older in [msg for msg in msgs
-                              if msg.get("_image")][:-(IMAGES_KEPT - 1)]:
-                    del older["_image"]
             msgs.append(answer)
+            _forget_older_images(msgs)
 
     # The final answer is what the user reads, so it says what happened and what
     # to do about it. "(step limit reached)" read like a truncated answer or a

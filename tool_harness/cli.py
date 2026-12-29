@@ -46,6 +46,7 @@ import computer
 import config
 import context_budget
 import debug
+import pictures
 import terminal_ui
 import tools
 import units
@@ -191,6 +192,18 @@ def _prompt_session(unfold):
         @keys.add("c-o")
         def _unfold(_event):
             run_in_terminal(unfold)
+
+        @keys.add("c-v")
+        def _paste_picture(event):
+            try:
+                path = pictures.from_clipboard()
+            except LookupError as error:
+                run_in_terminal(lambda: say(t("cli.picture.no_clipboard", names=error)))
+                return
+            if path is None:
+                run_in_terminal(lambda: say(t("cli.picture.clipboard_empty")))
+                return
+            event.current_buffer.insert_text(f"'{path}' ")
 
         _PROMPT_SESSION = PromptSession(
             completer=_CommandCompleter(),
@@ -712,7 +725,45 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
             self.failures += 1
         self._log("tool_result", name=name, cmd=cmd, code=code, result=result, via=via)
 
+    def _take_pictures(self, request):
+        """(the request as the model reads it, the pictures, their paths), or None.
+
+        None is a request that is about a picture this model cannot receive.
+        """
+        found = pictures.named(request, self.workspace)
+        if not found:
+            return request, [], []
+        outside = [path for _written, path in found
+                   if not path.is_relative_to(self.workspace)]
+        if not self.provider.get("vision"):
+            # A file of the project is also something to rename or to link, and
+            # that needs no eyes. One from anywhere else was given to be seen.
+            if outside:
+                say(_color(t("cli.picture.blind", model=self.model), "warn"))
+                return None
+            return request, [], []
+        text, urls, paths = request, [], []
+        for written, path in found[:pictures.MAX_IN_ONE_REQUEST]:
+            try:
+                urls.append(pictures.data_url(path))
+            except (OSError, ValueError) as error:
+                say(_color(t("cli.picture.unreadable", name=path.name, reason=error), "bad"))
+                return None
+            paths.append(str(path))
+            if path in outside:
+                # The model cannot open that path, and trying costs it a step.
+                text = text.replace(written, f"[picture {len(urls)}: {path.name}]")
+            say(_color(t("cli.picture.attached", name=path.name), "dim"))
+        if len(found) > len(urls):
+            say(_color(t("cli.picture.too_many", limit=len(urls)), "warn"))
+        return text, urls, paths
+
     def ask(self, request):
+        taken = self._take_pictures(request)
+        if taken is None:
+            return 1
+        written = request
+        request, images, image_paths = taken
         self._show_workspace_instruction_warning()
         if not self.ensure_ollama(warn=True):
             if self.provider.get("provider") == "ollama":
@@ -730,7 +781,8 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
                 error = "api_unavailable"
             self._log("error", error=error)
             return 1
-        self._log("user", content=request)
+        self._log("user", content=written,
+                  **({"pictures": image_paths} if image_paths else {}))
         asked_for_mutation = _asks_for_mutation(request) and not computer.active
         if computer.active:
             # The model may have been changed since the last question.
@@ -739,9 +791,9 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
             if computer.vision != could_see:
                 self.history[0] = _build_history(
                     self.workspace, self.workspace_instructions)[0]
-            if not computer.vision:
-                for message in self.history:
-                    message.pop("_image", None)
+        if not self.provider.get("vision"):
+            for message in self.history:
+                message.pop("_image", None)
         commands_before = len(self.commands)
         self._turn_actions = len(self.actions)
         self._last_action = None
@@ -772,6 +824,7 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
                     manage_context=self.manage_context,
                     max_output_tokens=self.max_output_tokens,
                     provider=self.provider,
+                    images=images,
                     **({} if self.temperature is None
                        else {"temperature": self.temperature}),
                     require_change=asked_for_mutation,
@@ -948,7 +1001,10 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
             if not text:
                 continue
             try:
-                if self.internal_command(text):
+                # A dragged file starts with a slash too, and has another one.
+                dragged = ("/" in text.split()[0][1:]
+                           and pictures.named(text, self.workspace))
+                if not dragged and self.internal_command(text):
                     continue
             except EOFError:
                 self._log("meta", event="exit")

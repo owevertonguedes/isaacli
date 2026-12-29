@@ -12,6 +12,7 @@ from pathlib import Path
 import config
 import debug
 import local_models
+import pictures
 import pydeps
 import units
 from cli_i18n import t
@@ -84,6 +85,7 @@ def uninstall_launcher(
         # the whole reason reuse was built out of links.
         local_models.linked_dir(),
         pydeps.directory(),
+        pictures.folder(),
     ]
     purge_dirs.extend([
         Path(config_dir) if config_dir is not None else config.config_path().parent,
