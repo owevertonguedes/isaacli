@@ -74,6 +74,8 @@ OPERATING CONTEXT:
   changed something unless at least one tool actually performed that action in
   this turn and its result confirms success.
 - For git: run git status and git diff before proposing a commit.
+- When you review a change, or change what a function does, find who uses it with
+  grep before you conclude, and say what breaks there.
 - You may use git add, git commit and git push when the user asks for it; the
   CLI's own approval step is what actually gates execution, not this prompt.
 - Before proposing a command that is destructive or hard to reverse (delete,
