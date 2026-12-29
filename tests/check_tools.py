@@ -145,12 +145,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
     try:
         context_budget.CEILINGS["read"] = 100
-        tools.write_file("long.txt", "y" * 900)
+        tools.write_file("long.txt", "y" * 390)
         partial = tools.read_file("long.txt")
     finally:
         context_budget.CEILINGS["read"] = original_read_cap
     check("y" * 100 in partial and "y" * 101 not in partial
-          and "OF 900" in partial and "CUT AT BYTE 100 OF 900" in partial,
+          and "OF 390" in partial and "CUT AT BYTE 100 OF 390" in partial,
           "read_file stops at the cap and says so instead of loading the whole file")
     # A cut that does not say how to go on is the wall that pushed a model into
     # `sed`, which is not on the allowlist and stopped the session on a prompt.
@@ -344,11 +344,10 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     tools.SANDBOX_ROOT = root
-    big = "x" * 200_000
-    (root / "huge.ts").write_text(big)
+    (root / "huge.ts").write_text("x" * 200_000)
     try:
         tools.set_read_budget(32_768)
-        narrow = tools.read_file("huge.ts")
+        narrow = tools.read_file("huge.ts", 1)
         check(len(narrow) < 40_000 and "CUT AT BYTE" in narrow,
               "one read cannot swallow a window it was told the size of")
         # Paging must not become the same overflow one chunk per step.
@@ -366,6 +365,29 @@ with tempfile.TemporaryDirectory() as tmp:
         tools.set_read_budget(None)
         check(len(tools.read_file("huge.ts")) == 200_000,
               "with no window declared the old absolute ceiling is what holds")
+        # A file larger than the window can never be read through. Its first
+        # part alone cost 18 thousand of 32 thousand tokens, spent on lines
+        # nobody had asked about.
+        tools.set_read_budget(32_768)
+        rows = [f"2026-12-{day:02d} order {n} total 1.234,5{n % 10} \u00e7" for day in range(1, 29)
+                for n in range(1000)]
+        (root / "app.log").write_text("\n".join(rows) + "\n")
+        size = (root / "app.log").stat().st_size
+        ends = tools.read_file("app.log")
+        check(rows[0] in ends and rows[39] in ends and rows[-1] in ends
+              and rows[40] not in ends and rows[14_000] not in ends,
+              "a file larger than the window comes back as its two ends")
+        check(f"{size} bytes, 28000 lines" in ends and "grep" in ends,
+              "with its size, its number of lines and how to search it")
+        check(agent.estimate_tokens([{"role": "tool", "content": ends}]) < 32_768 * 0.07,
+              "and costs what a command's output may cost, not a quarter of the window")
+        follow = int(re.search(r"offset=(\d+)", ends).group(1))
+        check(rows[40] in tools.read_file("app.log", follow).splitlines()[1:3],
+              "reading on from there continues at the next line")
+        (root / "one-line.json").write_text("[" + "7," * 400_000 + "0]")
+        ends = tools.read_file("one-line.json")
+        check(len(ends) < 8_000 and "7,0]" in ends and ", 1 lines" in ends,
+              "a file that is a single huge line is cut inside it")
     finally:
         tools.set_read_budget(None)
 

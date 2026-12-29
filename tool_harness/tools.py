@@ -91,6 +91,35 @@ def _safe(path: str) -> Path:
     return p
 
 
+# What each end of a file too large to read through is allowed to show.
+EXCERPT_LINES = 40
+
+
+def _ends(p, size, room):
+    """The first and last lines of a file, and how many lines it has.
+
+    Returns (head, tail, lines). Whole lines, unless one line alone is larger
+    than its half of the room.
+    """
+    half = room // 2
+    with p.open("rb") as f:
+        lines, last = 0, b""
+        while block := f.read(1 << 20):
+            lines += block.count(b"\n")
+            last = block
+        lines += not last.endswith(b"\n")
+        f.seek(0)
+        head = f.read(half)
+        f.seek(size - half)
+        tail = f.read(half)
+    head = b"".join(head.splitlines(keepends=True)[:EXCERPT_LINES])
+    if b"\n" in head:
+        head = head[:head.rindex(b"\n") + 1]
+    if b"\n" in tail[:-1]:
+        tail = tail[tail.index(b"\n") + 1:]
+    return head, b"".join(tail.splitlines(keepends=True)[-EXCERPT_LINES:]), lines
+
+
 def read_file(path: str, offset: int = 0) -> str:
     p = _safe(path)
     if not p.is_file():
@@ -131,6 +160,22 @@ def read_file(path: str, offset: int = 0) -> str:
     if start == 0 and size <= window:
         _READ_SPENT[ledger_key] = spent + size
         return p.read_text()
+    # A file larger than the whole window can never be read through, and its
+    # first part alone took a quarter of the window from the question it was
+    # opened for: one log cost 18 thousand tokens before any work was done.
+    if start == 0 and size > cap / context_budget.SHARES["read"]:
+        head, tail, lines = _ends(
+            p, size, min(window, context_budget.bytes_for("command_output")))
+        _READ_SPENT[ledger_key] = spent + len(head) + len(tail)
+        return (f"... {path} IS TOO LARGE TO READ WHOLE: {size} bytes, {lines} lines. "
+                f"Its beginning and its end are below. To find something in it, "
+                f"search it with grep or a short script instead of reading on. To "
+                f"read from a point, call read_file with offset={len(head)} or any "
+                f"other byte ...\n"
+                + head.decode("utf-8", errors="ignore")
+                + f"\n... BYTES {len(head)}-{size - len(tail)} LEFT OUT ...\n"
+                + tail.decode("utf-8", errors="ignore")
+                + f"\n... END OF {path} ...")
     with p.open("rb") as f:
         f.seek(start)
         chunk = f.read(window)
@@ -540,7 +585,8 @@ SCHEMA = [
                 "Read a text file and return its content as a string. A file "
                 "larger than the per-call limit comes back cut, saying at which "
                 "byte it stopped; call this again with that byte as `offset` to "
-                "read on. Never use a shell pager for this."),
+                "read on. A file too large to ever fit comes back as its first and "
+                "last lines and its size. Never use a shell pager for this."),
             "parameters": {
                 "type": "object",
                 "properties": {
