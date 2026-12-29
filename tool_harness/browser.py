@@ -78,7 +78,9 @@ def _public_address(host, port):
     """
     for family, kind, protocol, _name, address in socket.getaddrinfo(
             host, port, type=socket.SOCK_STREAM):
-        if not ipaddress.ip_address(address[0].partition("%")[0]).is_global:
+        number = ipaddress.ip_address(address[0].partition("%")[0])
+        # ::ffff:127.0.0.1 is this computer, and Python before 3.12.4 calls it public.
+        if not (getattr(number, "ipv4_mapped", None) or number).is_global:
             raise PermissionError(f"{host} is not on the public internet")
         return family, kind, protocol, address
     raise PermissionError(f"{host} has no address")
@@ -206,9 +208,9 @@ def page():
     proxy = _Proxy(("127.0.0.1", 0), _Way)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     _running["proxy"] = proxy
-    if "driver" not in _running:
-        _running["driver"] = sync_playwright().start()
     try:
+        if "driver" not in _running:
+            _running["driver"] = sync_playwright().start()
         context = _running["driver"].chromium.launch_persistent_context(
             str(profile), executable_path=str(_confined(_program(chromium), profile)),
             headless=True, accept_downloads=False, chromium_sandbox=True,

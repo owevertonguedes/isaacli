@@ -7,6 +7,7 @@ is really looked for from inside, and the refused call is counted as not made.
 """
 import http.server
 import io
+import ipaddress
 import os
 import shutil
 import socket
@@ -104,6 +105,13 @@ with patch.object(socket, "getaddrinfo", answers):
     chosen = browser._public_address("changes.example", 80)
 check(chosen[3][0] == "93.184.215.14" and answers.count == 1,
       "the address that was checked is the one connected to, not the name again")
+
+with patch.object(ipaddress.IPv6Address, "is_global", True):  # Python before 3.12.4
+    try:
+        refused = browser._public_address("::ffff:127.0.0.1", 80) is None
+    except PermissionError:
+        refused = True
+check(refused, "this computer written as an IPv6 address is refused on every Python")
 
 with patch.object(browser, "_public_address", lambda host, at: (
         socket.AF_INET, socket.SOCK_STREAM, 0, ("127.0.0.1", port))):
