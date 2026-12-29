@@ -64,11 +64,11 @@ Nothing reaches a remote model unless you configure one.
 | Files it can change | the project folder | everything in the machine, nothing of yours outside it |
 | Commands | offline in the sandbox; asks before what is outside the policy | any, with administrator rights, without asking |
 | Installs system programs | no | yes |
-| Web | reads the text of public pages, without running their JavaScript | opens pages in Chrome, clicks and fills in forms; you do the logins |
+| Web | reads the text of public pages; with [`isaacli browser`](docs/USAGE.md#web-access) it opens them, searches and clicks, and asks before it types or presses a button | opens pages in Chrome, clicks and fills in forms; you do the logins |
 | Your home network | only through a command you approve | no, nor this computer |
 | Model | local or over the internet | over the internet, or local when you give the machine your graphics card |
 | Screen, mouse and keyboard | no | yes, with a model that sees images |
-| Best for | writing, fixing and reviewing the code of a project | tasks that need a browser, new programs or a whole system |
+| Best for | writing, fixing and reviewing the code of a project, looking something up | tasks that need your logins, new programs or a whole system |
 
 ## Safety
 

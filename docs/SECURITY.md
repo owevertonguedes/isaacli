@@ -24,6 +24,7 @@ security remain part of the protection model.
 | API keys | Adjacent `secrets.json` | Plain JSON, atomically written with mode `0600`; no application-level encryption or OS keyring yet |
 | Sessions | `$XDG_DATA_HOME/isaacli/cli_sessions/*.jsonl`, default `~/.local/share/isaacli/cli_sessions/*.jsonl` | Plain JSONL; contains prompts, answers, commands, tool arguments/results, paths, errors and bounded diffs returned by file mutations; directory/file modes currently follow the process umask. Logs left under the package directory by older releases remain readable in place. |
 | Feedback | `$XDG_DATA_HOME/isaacli/feedback/*.jsonl`, default `~/.local/share/isaacli/feedback/*.jsonl` | Plain JSONL; may include the last answer and session metrics; modes currently follow the process umask. Feedback left under the package directory by older releases remains there until an explicit purge. |
+| Browser | `$XDG_DATA_HOME/isaacli/browser/`, only after `isaacli browser` | The program and its profile, with the cookies of the sites the model opened; `isaacli browser remove` deletes it |
 | Pasted pictures | `$XDG_DATA_HOME/isaacli/pictures/` | What was pasted with Ctrl+V; deleted by `uninstall --purge` |
 | Runtime coordination | `XDG_RUNTIME_DIR/isaacli` or `/tmp/isaacli-<uid>` | Process identities and managed-Ollama state, not conversation content; the application requests a `0700` directory |
 | Ollama models | Ollama-managed paths | Model weights and Ollama data; outside isaacli's secret store |
@@ -122,6 +123,12 @@ Residual exposure, stated rather than implied: the model can read the
 executables and runtime files of the tools on the user's PATH, and the parent
 path of a mount exists inside the jail, so directory names along it are visible
 even though their contents are not. Nothing mounted this way is writable.
+
+## What the browser can reach
+
+`isaacli browser` installs an optional browser for the ordinary `isaacli`. Chromium keeps its own sandbox and runs inside `bwrap`, where the home folders, `/mnt`, `/media`, `/run` and `/tmp` are empty and only its own profile is writable. Every connection goes through a proxy in the isaacli process, which resolves the name once and refuses any address that is not public, so neither a redirect nor a name that points at this computer gets through. It starts with no logins, and typing or pressing a button asks first.
+
+What is left, stated plainly: a page is text written by a stranger, and it can mislead the model. Opening an address does not ask, and an address can carry words in it, so a misled model could send out something it read in the project. The same was already true of `fetch_url`. The proxy is what the browser is told to use, not a separate network: a page that broke out of Chromium's own sandbox could reach the local network, though not your files.
 
 ## API keys
 

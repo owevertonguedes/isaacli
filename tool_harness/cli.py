@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover - optional dependency
     KeyBindings = None
 
 import agent
+import browser
 import computer
 import config
 import context_budget
@@ -57,7 +58,7 @@ from cli_permissions import (
 )
 from cli_actions import (
     COMMAND_TOOLS, ActionsMixin, _arguments, _exit_code, _title_room,
-    action_title,
+    _visible_controls, action_title,
 )
 from cli_presentation import (
     APP_VERSION, _color, _colored_prompt, _format_markdown_terminal,
@@ -587,55 +588,15 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
             # The machine is what contains `shell`, so it is not asked about.
             return self._approve_and_run(cmd) if name == "run_command" else None
         self._log("tool_start", name=name, args=data or args)
-        return None
+        return None if computer.active else self._approve_browser(name, data)
 
-    def _approve_and_run(self, cmd):
-        """Apply the human policy before handing the command to bwrap."""
-        import execution
+    def _hanging(self, key, style, **values):
+        return "  " + wrap_text(_color(t(key, **values), style),
+                                _terminal_columns() - 2).replace("\n", "\n  ")
 
-        rule = _command_rule(cmd)
-        # Validate before offering a choice: asking about a command that stays
-        # refused whatever the answer would be theatre. After the network fix and
-        # the removal of the post-approval vetoes, what is left here is what
-        # approval genuinely cannot change: shell operators, which have no shell
-        # to interpret them, and unreadable quoting.
-        try:
-            execution.review(cmd, authorized=True)
-        except execution.Denied as e:
-            return f"$ {cmd}\nDENIED: {e}\n(exit code: 126)"
-        try:
-            data = config.load(self.config_file)
-        except ValueError:
-            data = config.empty_config()
-        # A saved rule names a program, and so does the list of reads. Neither
-        # speaks for what THIS line adds to it: `find -delete`, a forced push,
-        # a second command after `&&`. Those are asked about every time.
-        own_reason = execution.line_needs_approval(cmd)
-        plain = not own_reason
-        saved = plain and rule in config.permission_rules(data, self.workspace)
-        automatic = (plain and self.permission_mode == "safe"
-                     and _safe_read_command(cmd))
-        if saved or automatic:
-            return execution.run_command(cmd, authorized=saved)
-
-        def hanging(key, style):
-            return "  " + wrap_text(_color(t(key), style),
-                                    _terminal_columns() - 2).replace("\n", "\n  ")
-
-        question = [hanging("cli.permission.required", "warn")]
-        title = action_title("run_command", {"cmd": cmd})
-        if "\n" in title or len(title) > _title_room():
-            # The action's own row is cut to fit. What is approved never is.
-            question.append(title)
-        if not self._scope_noted:
-            question.append(hanging("cli.permission.scope_note", "dim"))
-            self._scope_noted = True
-        if _destructive_command(cmd):
-            question.append(hanging("cli.permission.dangerous", "bad"))
+    def _decide(self, question, rule):
+        """Ask the person: once, workspace, global, denied or no-terminal."""
         question_rows = self._open_question(question)
-        # Whether a human was actually asked. Only the two escapes below can
-        # make it false, and it is what separates a refusal from an absence.
-        asked = True
         try:
             index = terminal_ui.select_inline(
                 [
@@ -658,29 +619,12 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
             # user had refused `git commit`, reasoned correctly from a false
             # premise, and reported the work as blocked. Which of the two it is
             # decides what the reader does next, so the two are told apart.
-            asked = False
-            index = 3
             self._end_action_line()
+            return "no-terminal"
         except KeyboardInterrupt:
             # Ctrl+C at the prompt IS the user, answering.
-            asked = True
-            index = 3
             self._end_action_line()
-        if index == 3:
-            if not asked:
-                self._log("permission", cmd=cmd, rule=rule,
-                          decision="no-terminal")
-                return (
-                    f"$ {cmd}\nNOT AUTHORIZED: this command needs approval and "
-                    "there is no terminal to ask on, so nobody was asked. It "
-                    "was not run and no user refused it. Approval for it has to "
-                    "exist before the run: a saved permission rule, or a "
-                    "session started from a terminal."
-                    + (f" No saved rule covers this line: {own_reason}"
-                       if own_reason else "") + "\n(exit code: 126)")
-            self._log("permission", cmd=cmd, rule=rule, decision="denied")
-            return (f"$ {cmd}\nDENIED BY USER: the command was not authorized.\n"
-                    "(exit code: 126)")
+            return "denied"
         if index in (1, 2) and rule:
             try:
                 # Read again: another window may have saved while this one asked.
@@ -693,8 +637,87 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
                 # Allowed this once. Saving would replace the unreadable file,
                 # profiles included, with one that holds only this rule.
                 say(t("cli.config.error", error=e))
-        decision = {0: "once", 1: "workspace", 2: "global"}[index]
+        return {0: "once", 1: "workspace", 2: "global"}.get(index, "denied")
+
+    def _saved_rules(self):
+        try:
+            data = config.load(self.config_file)
+        except ValueError:
+            data = config.empty_config()
+        return config.permission_rules(data, self.workspace)
+
+    def _approve_browser(self, name, data):
+        """Ask before the browser sends something. None lets the call run."""
+        if not browser.asks_first(name, data) or name in self._saved_rules():
+            return None
+        question = [self._hanging("cli.permission.required", "warn"),
+                    _visible_controls(f"  {name} {browser.subject(data)}".rstrip())]
+        if data.get("text"):
+            question.append(_visible_controls("  " + json.dumps(
+                str(data["text"]), ensure_ascii=False)))
+        question.append(self._hanging("cli.permission.browser_note", "dim"))
+        decision = self._decide(question, name)
+        self._log("permission", cmd=name, rule=name, decision=decision)
+        if decision == "no-terminal":
+            return ("ERROR: NOT AUTHORIZED: this sends something to a page and there is "
+                    "no terminal to ask on, so nobody was asked. It was not done.")
+        if decision == "denied":
+            return "ERROR: DENIED BY USER: it was not authorized and was not done."
+        self._note_decision(decision)
+        return None
+
+    def _approve_and_run(self, cmd):
+        """Apply the human policy before handing the command to bwrap."""
+        import execution
+
+        rule = _command_rule(cmd)
+        # Validate before offering a choice: asking about a command that stays
+        # refused whatever the answer would be theatre. After the network fix and
+        # the removal of the post-approval vetoes, what is left here is what
+        # approval genuinely cannot change: shell operators, which have no shell
+        # to interpret them, and unreadable quoting.
+        try:
+            execution.review(cmd, authorized=True)
+        except execution.Denied as e:
+            return f"$ {cmd}\nDENIED: {e}\n(exit code: 126)"
+        # A saved rule names a program, and so does the list of reads. Neither
+        # speaks for what THIS line adds to it: `find -delete`, a forced push,
+        # a second command after `&&`. Those are asked about every time.
+        own_reason = execution.line_needs_approval(cmd)
+        plain = not own_reason
+        saved = plain and rule in self._saved_rules()
+        automatic = (plain and self.permission_mode == "safe"
+                     and _safe_read_command(cmd))
+        if saved or automatic:
+            return execution.run_command(cmd, authorized=saved)
+
+        question = [self._hanging("cli.permission.required", "warn")]
+        title = action_title("run_command", {"cmd": cmd})
+        if "\n" in title or len(title) > _title_room():
+            # The action's own row is cut to fit. What is approved never is.
+            question.append(title)
+        if not self._scope_noted:
+            question.append(self._hanging("cli.permission.scope_note", "dim"))
+            if not any((place / ".git").exists()
+                       for place in (self.workspace, *self.workspace.parents)):
+                question.append(self._hanging("cli.permission.no_git_note", "warn"))
+            self._scope_noted = True
+        if _destructive_command(cmd):
+            question.append(self._hanging("cli.permission.dangerous", "bad"))
+        decision = self._decide(question, rule)
         self._log("permission", cmd=cmd, rule=rule, decision=decision)
+        if decision == "no-terminal":
+            return (
+                f"$ {cmd}\nNOT AUTHORIZED: this command needs approval and "
+                "there is no terminal to ask on, so nobody was asked. It "
+                "was not run and no user refused it. Approval for it has to "
+                "exist before the run: a saved permission rule, or a "
+                "session started from a terminal."
+                + (f" No saved rule covers this line: {own_reason}"
+                   if own_reason else "") + "\n(exit code: 126)")
+        if decision == "denied":
+            return (f"$ {cmd}\nDENIED BY USER: the command was not authorized.\n"
+                    "(exit code: 126)")
         self._note_decision(decision)
         if self._open_action is None or not sys.stdout.isatty():
             return execution.run_command(cmd, authorized=True)
@@ -1013,11 +1036,46 @@ class IsaacCLI(ActionsMixin, SessionsMixin, CommandsMixin, ConfigMixin, OllamaMi
 
 
 _COMMAND_SUBCOMMANDS = {"setup", "install", "uninstall", "kaggle", "modal", "vm",
-                        "agent"}
+                        "agent", "browser"}
 # A person is there to stop it: this only ends a model that never finishes.
 MAX_STEPS = 40
 # A task on a whole computer is many small steps: look, act, look again.
 AGENT_MAX_STEPS = 150
+
+
+def _manage_browser(arguments, input_fn=input):
+    """`isaacli browser`: put the browser on this computer, or take it away."""
+    if arguments not in ([], ["remove"]):
+        say(t("cli.browser.usage"))
+        return 2
+    there = browser.installed()
+    try:
+        if arguments:
+            if not browser.folder().exists():
+                say(t("cli.browser.absent"))
+                return 0
+            browser.remove()
+            say(t("cli.browser.removed", path=browser.folder()))
+            return 0
+        if there:
+            say(t("cli.browser.present", path=browser.folder()))
+            return 0
+        if not shutil.which("bwrap"):
+            say(t("cli.browser.no_bwrap"))
+            return 1
+        say(t("cli.browser.explain", path=browser.folder()))
+        if terminal_ui.select_inline(
+                [t("cli.browser.install"), t("cli.browser.cancel")], input_fn=input_fn,
+                prompt=t("cli.browser.confirm")) != 0:
+            return 130
+        browser.install()
+        if not browser.installed():
+            raise OSError(t("cli.browser.incomplete"))
+    except (OSError, subprocess.SubprocessError) as error:
+        say(t("cli.browser.failed", error=error))
+        return 1
+    say(t("cli.browser.done"))
+    return 0
 
 
 def _color_command(command):
@@ -1160,6 +1218,8 @@ def main(argv=None):
     if arguments and arguments[0] == "vm":
         import cli_vm
         return cli_vm.run(arguments[1:])
+    if arguments and arguments[0] == "browser":
+        return _manage_browser(arguments[1:])
     agent_requested = bool(arguments and arguments[0] == "agent")
     if agent_requested:
         reason = computer.refusal()
@@ -1252,6 +1312,9 @@ def main(argv=None):
     ap.add_argument("--debug", action="store_true", help=t("cli.args.debug"))
     args = ap.parse_args(arguments)
 
+    # Before a session is loaded: its instructions name the tools there are.
+    if not agent_requested:
+        browser.enable()
     resumed = None
     if args.resume:
         if args.request:
@@ -1424,6 +1487,7 @@ def main(argv=None):
             return cli.ask(" ".join(args.request))
         return cli.repl()
     finally:
+        _without_interruption(browser.close)
         _close_without_interruption(cli)
         # Ollama is left running because starting it again is free; a Kaggle
         # kernel is not. It spends quota by wall clock until it is deleted, so

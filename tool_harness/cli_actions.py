@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 
+import browser
 import debug
 from cli_i18n import t
 from cli_presentation import (
@@ -23,7 +24,8 @@ from cli_presentation import (
 COMMAND_TOOLS = {"run_command", "shell"}
 EDIT_TOOLS = {"write_file", "append_file", "replace_between", "replace_text"}
 # What only looks around: one dim line each, stacked with no gap between them.
-QUIET_TOOLS = {"read_file", "list_dir", "fetch_url", "use_skill", "thinking"}
+QUIET_TOOLS = {"read_file", "list_dir", "fetch_url", "browser_open",
+               "browser_read", "use_skill", "thinking"}
 LINES_OK, LINES_FAILED, LINES_EDIT, LINES_OTHER = 3, 8, 12, 1
 # Redirected output has no Ctrl+O, so it keeps more before folding.
 LINES_REDIRECTED = 28
@@ -63,8 +65,12 @@ def action_title(name, data):
         return t("cli.action.read", target=target)
     if name == "list_dir":
         return t("cli.action.list", target=target)
-    if name == "fetch_url":
+    if name in ("fetch_url", "browser_open"):
         return t("cli.action.fetch", target=target)
+    if name in ("browser_click", "browser_type"):
+        element = browser.subject(data) or f"[{data.get('element')}]"
+        return t("cli.action.click" if name == "browser_click" else "cli.action.type",
+                 target=_visible_controls(element))
     if name == "use_skill":
         return t("cli.action.skill", target=_visible_controls(
             "/".join(filter(None, (str(data.get("name") or ""), str(data.get("file") or ""))))))
@@ -174,7 +180,7 @@ class ActionsMixin:
         title = action_title(name, data)
         print(self._action_line(title, "dim", _bullet(name), quiet=quiet),
               end="", flush=True)
-        self._open_action = title
+        self._open_action = self._action_title = title
         self._output_block = True
         self._last_action = name
 
@@ -207,7 +213,9 @@ class ActionsMixin:
         elif suffix:
             suffix = _color(suffix, "dim")
 
-        title = action_title(name, data)
+        # As it was when it began: a click may have left the page it was on.
+        title = getattr(self, "_action_title", None) or action_title(name, data)
+        self._action_title = None
         style = ("warn" if denied else "bad" if failed else "dim" if quiet else "added")
         if self._open_action is None or sys.stdout.isatty():
             print(("\r\033[2K" if self._open_action is not None else "")

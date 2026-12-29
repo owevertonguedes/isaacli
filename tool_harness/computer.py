@@ -265,6 +265,8 @@ def keyboard(text="", keys=""):
 # that uses it, and the input line needs that thread to have none.
 _worker = ThreadPoolExecutor(1, thread_name_prefix="browser")
 _session = {}
+# Where a page comes from. browser.py puts its own here outside the machine.
+open_page = None
 
 # An element keeps its number for as long as the document lives, so what an
 # earlier reading said about it stays true and only the changes need telling.
@@ -484,7 +486,7 @@ def _element(page, number):
 
 def _in_browser(work, **how):
     def run():
-        page = _page()
+        page = (open_page or _page)()
         page.set_default_timeout(15000)
         page = work(page) or page
         _settle(page)
@@ -562,8 +564,8 @@ SHELL = [_tool(
     timeout=_number(f"seconds before it is killed, {DEFAULT_TIMEOUT} by default, "
                     f"up to {MAX_TIMEOUT}"))]
 BROWSER = [
-    _tool("browser_open", "Open an address in the Chrome window on the desktop and read "
-          "the page.", ["url"], url=_text("the address"),
+    _tool("browser_open", "Open an address in the browser and read the page.",
+          ["url"], url=_text("the address"),
           new_tab={"type": "boolean", "description": "keep the current tab and use another"}),
     _tool("browser_read", "Read the tab in front: its text and its numbered elements.",
           find=_text("only the lines and elements with these words, searched in the "

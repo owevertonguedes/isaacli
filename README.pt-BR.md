@@ -64,11 +64,11 @@ O `isaacli` trabalha num projeto seu, dentro de um sandbox. O `isaacli agent` tr
 | Arquivos que pode mudar | a pasta do projeto | tudo o que está na máquina, nada seu fora dela |
 | Comandos | sem internet, no sandbox; pergunta antes do que está fora da política | qualquer um, com direitos de administrador, sem perguntar |
 | Instala programas do sistema | não | sim |
-| Web | lê o texto de páginas públicas, sem rodar o JavaScript delas | abre páginas no Chrome, clica e preenche formulários; os logins são com você |
+| Web | lê o texto de páginas públicas; com o [`isaacli browser`](docs/USAGE.md#web-access) abre, pesquisa e clica, e pergunta antes de escrever ou apertar um botão | abre páginas no Chrome, clica e preenche formulários; os logins são com você |
 | Sua rede de casa | só por um comando que você aprovar | não alcança, nem este computador |
 | Modelo | local ou pela internet | pela internet, ou local quando você passa a placa de vídeo para a máquina |
 | Tela, mouse e teclado | não | sim, com um modelo que enxerga imagens |
-| Melhor para | escrever, consertar e revisar o código de um projeto | tarefas que pedem navegador, programas novos ou um sistema inteiro |
+| Melhor para | escrever, consertar e revisar o código de um projeto, pesquisar algo | tarefas que pedem os seus logins, programas novos ou um sistema inteiro |
 
 ## Segurança
 

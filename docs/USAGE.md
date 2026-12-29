@@ -376,6 +376,8 @@ rejects local, private and reserved destinations, ignores proxy configuration
 and caps the download size. A long page comes in parts sized for the model's window, and the model can ask for
 the next part or only for the lines with certain words.
 
+`isaacli browser` downloads a browser of isaacli's own (Chromium, about 470 MB), and from the next session on it takes the place of `fetch_url`. The model can then search the web, open pages that need JavaScript, follow links and use a site. It has none of your logins, runs in a `bwrap` box without your home folder, and reaches only the public internet: not this computer, not your home network. Reading and following a link do not ask. Typing into a page and pressing a button do, with the same four choices as a command. Some sites refuse automated browsers, and then the model says so. `isaacli browser remove` takes everything away.
+
 Commands that run on their own are offline: nothing you were not shown reaches
 the network. `curl` is off the default allowlist, so `fetch_url` remains the
 normal way to read the web. Read-only `gh` views and searches are the separate

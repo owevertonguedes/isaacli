@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import browser
 import config
 import debug
 import local_models
@@ -85,6 +86,7 @@ def uninstall_launcher(
         # the whole reason reuse was built out of links.
         local_models.linked_dir(),
         pydeps.directory(),
+        browser.folder(),
         pictures.folder(),
     ]
     purge_dirs.extend([
