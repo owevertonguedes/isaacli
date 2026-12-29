@@ -199,7 +199,9 @@ def _prompt_session(unfold):
             try:
                 path = pictures.from_clipboard()
             except LookupError as error:
-                run_in_terminal(lambda: say(t("cli.picture.no_clipboard", names=error)))
+                # Built here: the callback runs later, when `error` is gone.
+                missing = t("cli.picture.no_clipboard", names=error)
+                run_in_terminal(lambda: say(missing))
                 return
             if path is None:
                 run_in_terminal(lambda: say(t("cli.picture.clipboard_empty")))
