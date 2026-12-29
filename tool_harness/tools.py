@@ -109,6 +109,13 @@ def read_file(path: str, offset: int = 0) -> str:
     if start >= size and size:
         return (f"ERROR: offset {start} is at or past the end of {path}, "
                 f"which is {size} bytes")
+    # Decoding a picture as text filled the window with noise and spent the
+    # file's read ceiling on it. A NUL in the head is how git and grep tell.
+    with p.open("rb") as f:
+        if b"\0" in f.read(8192):
+            return (f"ERROR: {path} is a binary file ({size} bytes), such as an "
+                    f"image, an archive or a program, not text. read_file only "
+                    f"reads text, so nothing of it was read.")
     # Keyed by the version of the file, not its name: a file that was edited
     # since it was read is a different file, and refusing to show the model the
     # result of its own change would be the ceiling firing at the one moment

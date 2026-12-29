@@ -39,6 +39,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check(text == "first line\nsecond line\n", "append_file preserves the previous content")
     check(text.endswith("\n"), "append_file guarantees a trailing newline")
 
+    (root / "picture.gif").write_bytes(b"GIF89a\x01\x00\x01\x00" + b"\xff" * 300_000)
+    for offset in (0, 100_000):
+        out = tools.read_file("picture.gif", offset)
+        check(out.startswith("ERROR:") and "binary" in out and "GIF89a" not in out,
+              f"read_file refuses a binary file instead of dumping it (offset {offset})")
+    (root / "accents.txt").write_text("ação €\n", encoding="utf-8")
+    check(tools.read_file("accents.txt") == "ação €\n",
+          "text with accents is still text")
+    (root / "picture.gif").unlink()
+    (root / "accents.txt").unlink()
     check(tools.read_file("missing.txt").startswith("ERROR:"),
           "read_file reports a missing file instead of raising")
     check(tools.list_dir(".").splitlines() == ["notes.txt"], "list_dir lists the folder")
